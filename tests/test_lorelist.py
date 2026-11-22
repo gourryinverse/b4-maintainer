@@ -3,6 +3,7 @@
 import datetime
 import email.message
 import email.utils
+import os
 import re
 
 import b4
@@ -327,3 +328,25 @@ def test_talk_query_finds_list_mail_without_patch_or_rfc():
 
     since = datetime.date(2026, 10, 7)
     assert talk_query(LIST, since) == f'l:{LIST} AND NOT s:PATCH AND NOT s:RFC AND rt:2026-10-07..'
+
+
+def test_a_load_alongside_another_writes_its_summaries_too(tmp_path, monkeypatch):
+    """Two loads at once (a refresh's while one is still running: a thread worker runs
+    on) each write a thread's summary; neither fails for the other's file."""
+    from b4_maintainer.adapters import lorelist
+
+    cache = MailCache(tmp_path / 'mail')
+    cache.refresh(LIST, 14, FakeSearch(thread(tmp_path, 'a', 'mm: first', 2)), now=NOW)
+    real, nested = os.replace, []
+
+    def replace(src, dst):
+        if not nested:  # The other load writes the same summary first, in between.
+            nested.append(dst)
+            MailCache(tmp_path / 'mail').series(parse_mbox)
+        real(src, dst)
+
+    monkeypatch.setattr(lorelist.os, 'replace', replace)
+    found = cache.series(parse_mbox)
+    assert [s.subject for s in found] == ['mm: first'] and nested
+    summaries = tmp_path / 'mail' / 'series'
+    assert not [p for p in summaries.iterdir() if p.name.startswith('.')]  # None left.

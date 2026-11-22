@@ -22,6 +22,7 @@ import json
 import os
 import pathlib
 import re
+import tempfile
 from dataclasses import dataclass
 from typing import Callable, Collection, Optional, Sequence
 
@@ -65,8 +66,18 @@ def _refs(msg: email.message.Message, header: str) -> list[str]:
 
 
 def _write(path: pathlib.Path, tmp: pathlib.Path, data: bytes) -> None:
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    """*data* as *path*, whole or not at all: written beside it first, under a name of
+    its own (*tmp*'s, made unique), so writers at once (a load still running beside a
+    refresh's) never take each other's file; the last one in wins."""
+    fd, name = tempfile.mkstemp(dir=tmp.parent, prefix=f'{tmp.name}.')
+    try:
+        with os.fdopen(fd, 'wb') as fh:
+            fh.write(data)
+        os.chmod(name, 0o644)
+        os.replace(name, path)
+    except BaseException:
+        pathlib.Path(name).unlink(missing_ok=True)
+        raise
 
 
 # msgid -> [thread key, UTC ISO date or None, sender address, parent msgid or None]
