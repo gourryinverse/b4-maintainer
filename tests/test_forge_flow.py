@@ -7,6 +7,7 @@ as the next cycle's input."""
 
 import json
 import pathlib
+import re
 
 import pytest
 from forgedata import posted_rounds
@@ -424,6 +425,27 @@ def test_the_next_version_starts_from_the_posting_with_its_trailers(world, tmp_p
     _series, thread = service.thread(forge, Round(2, 1))
     assert 'Reviewed-by: Rev Iewer' in thread.patches[0].message.body
     assert thread.patches[0].message.subject.startswith('[PATCH v2 1/2]')
+
+
+def test_the_first_round_after_an_upstream_posting_diffs_against_it(world, tmp_path, posted):
+    project, service = world
+    upstream = upstream_with_review(tmp_path, posted)
+    forge = service.create_from_upstream('Demo', 'linux', 'main', upstream, 1, 'c@example.org')
+    service.seed(forge, project)
+    repo = service.space_repo(forge)
+    checkout = tmp_path / 'checkout'
+    git('worktree', 'add', '-q', str(checkout), forge.next_branch, cwd=repo)
+    (checkout / 'f2').write_text('two, reworked\n')
+    git('commit', '-q', '-a', '--amend', '--no-edit', cwd=checkout)
+    git('worktree', 'remove', '--force', str(checkout), cwd=repo)
+    session(service, forge, 's1', 'forge-rework', {'cover.md': COVER})
+    service.collect(forge)
+    assert not service.round_info(forge, Round(1, 0)).get('tip')  # Not applied yet:
+    text = service.range_diff(forge, Round(2, 1), project=project)  # applied to compare.
+    lines = [line for line in text.splitlines() if re.match(r'^\s*\d+:', line)]
+    assert len(lines) == 2 and ' = ' in lines[0] and ' ! ' in lines[1]  # f1 same, f2 not.
+    # The timeline compares them too.
+    assert '1 of 2 patches changed since v1 upstream' in service.summary(forge)
 
 
 def test_nothing_is_seeded_without_an_upstream_posting(world, tmp_path):

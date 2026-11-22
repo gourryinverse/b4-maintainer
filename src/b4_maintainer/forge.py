@@ -1088,24 +1088,45 @@ class ForgeService:
             out.writelines(f'{k} = {_s(v)}\n' for k, v in added.items())
         return {**info, **added}
 
-    def range_diff(self, forge: Forge, rnd: Round, against: Optional[Round] = None) -> str:
-        """git range-diff of *rnd*'s series against *against* (default: the round before
-        it with a snapshot)."""
-        mine = self.round_info(forge, rnd)
-        if not mine.get('tip'):
+    def _comparable(self, forge: Forge, rnd: Round, project: Optional[pathlib.Path]) -> bool:
+        """Whether round *rnd* holds a series to compare: a series round with its
+        snapshot, or an upstream posting (applied when asked, given the *project*)."""
+        if rnd.kind == 'upstream' and project is not None:
+            return True
+        return rnd.kind != 'plan' and bool(self.round_info(forge, rnd).get('tip'))
+
+    def _compared(
+        self, forge: Forge, rnd: Round, project: Optional[pathlib.Path]
+    ) -> dict[str, Any]:
+        """Round *rnd*'s info with its snapshot; an upstream posting applied first."""
+        info = self.round_info(forge, rnd)
+        if not info.get('tip') and rnd.kind == 'upstream' and project is not None:
+            info = self.snapshot(forge, rnd, project)
+        if not info.get('tip'):
             raise ForgeError(f'{rnd.label} has no snapshot to compare')
+        return info
+
+    def range_diff(
+        self,
+        forge: Forge,
+        rnd: Round,
+        against: Optional[Round] = None,
+        project: Optional[pathlib.Path] = None,
+    ) -> str:
+        """git range-diff of *rnd*'s series against *against* (default: the round before
+        it holding a series). Given the *project*, an upstream posting is applied to
+        compare (once: its snapshot is kept), as `v o` applies it (blocking)."""
+        mine = self._compared(forge, rnd, project)
         if against is None:
             earlier = [
                 r
                 for r in self.rounds(forge)
-                if r.order() < rnd.order() and self.round_info(forge, r).get('tip')
+                if r.order() < rnd.order() and self._comparable(forge, r, project)
             ]
             if not earlier:
                 raise ForgeError(f'nothing before {rnd.label} to compare with')
             against = earlier[-1]
-        theirs = self.round_info(forge, against)
-        if not theirs.get('tip'):
-            raise ForgeError(f'{against.label} has no snapshot to compare')
+        theirs = self._compared(forge, against, project)
         repo = pathlib.Path(mine['repo'])
 
         def series(info: dict[str, Any]) -> str:
@@ -1119,10 +1140,12 @@ class ForgeService:
             repo, 'range-diff', '--no-color', '--creation-factor=100', series(theirs), series(mine)
         )
 
-    def _changes(self, forge: Forge, rnd: Round, against: Round) -> Optional[dict[str, int]]:
+    def _changes(
+        self, forge: Forge, rnd: Round, against: Round, project: Optional[pathlib.Path] = None
+    ) -> Optional[dict[str, int]]:
         """How *rnd*'s patches differ from *against*'s: same, changed, added, dropped."""
         try:
-            text = self.range_diff(forge, rnd, against)
+            text = self.range_diff(forge, rnd, against, project)
         except ForgeError:
             return None
         counts = {'same': 0, 'changed': 0, 'added': 0, 'dropped': 0}
@@ -1133,10 +1156,11 @@ class ForgeService:
                 counts[names[matched[1]]] += 1
         return counts
 
-    def summary(self, forge: Forge) -> str:
+    def summary(self, forge: Forge, project: Optional[pathlib.Path] = None) -> str:
         """Where the work started and where it is: each round (its patches, replies by
         who, findings, what changed since the round before), then the first series
-        round against the newest."""
+        round (or upstream posting) against the newest. Given the *project*, upstream
+        postings are applied to compare them (blocking)."""
         goal = self.store.prompt(forge.id).strip()
         lines = [
             f'{forge.label} · {forge.project} on {forge.base or "(no base)"} · {forge.mode}',
@@ -1182,11 +1206,11 @@ class ForgeService:
                     f'{s} {getattr(review, s)}' for s in SEVERITIES if getattr(review, s)
                 )
                 parts.append(f'findings {review.findings}' + (f' ({worst})' if worst else ''))
-            if rnd.kind == 'series':
+            if rnd.kind != 'plan':
                 series_rounds.append(rnd)
-            if rnd.kind == 'series' and info.get('tip'):
+            if self._comparable(forge, rnd, project):
                 if previous is not None:
-                    counts = self._changes(forge, rnd, previous)
+                    counts = self._changes(forge, rnd, previous, project)
                     if counts is not None:
                         said = [f'{counts["changed"]} changed']
                         said += [f'{counts[k]} {k}' for k in ('added', 'dropped') if counts[k]]
@@ -1201,7 +1225,7 @@ class ForgeService:
         first, now = series_rounds[0], series_rounds[-1]
         lines += ['', f'Started: {first.label}', f'Now: {now.label}']
         if first != now:
-            counts = self._changes(forge, now, first)
+            counts = self._changes(forge, now, first, project)
             if counts is not None:
                 total = counts['same'] + counts['changed'] + counts['added']
                 lines.append(f'{counts["changed"]} of {total} patches changed since {first.label}')

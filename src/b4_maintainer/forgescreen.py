@@ -1094,7 +1094,8 @@ class ForgeScreen(Screen[None]):
             content.set_blocks([Block(f'range-diff of {rnd.label}\n'), Block(text or '(same)')])
             self._status('d: range-diff; select a message to read it again')
 
-        self._work(lambda: service.range_diff(forge, rnd), show, 'forge-diff')
+        checkout = self._checkout(forge)  # An upstream round: applied to compare.
+        self._work(lambda: service.range_diff(forge, rnd, project=checkout), show, 'forge-diff')
 
     def _timeline(self) -> None:
         """v t: where the work started and where it is: every round, its replies and
@@ -1108,7 +1109,8 @@ class ForgeScreen(Screen[None]):
             self.query_one('#forge-content', TextPane).set_text(text)
             self._status('t: the timeline; select a message to read it again')
 
-        self._work(lambda: service.summary(forge), show, 'forge-timeline')
+        checkout = self._checkout(forge)
+        self._work(lambda: service.summary(forge, checkout), show, 'forge-timeline')
 
     def _look(self) -> None:
         """v o: the series at the selected patch, checked out in the forge's space, in a
