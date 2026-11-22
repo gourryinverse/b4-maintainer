@@ -328,6 +328,7 @@ The forge keys are few; each group is a menu, a letter per choice (`s i` impleme
 | `e` | Write or edit the forge's goal (its prompt) in your editor, any time: running sessions read it in `forge/prompt.md`. With nothing posted the forge shows it; the timeline starts with it. |
 | `c` | Collect now what the forge's sessions left. Collecting happens on its own when a session's turn ends and when the forge opens; `c` is for when that failed (the status line says why). Each result is taken once. |
 | `z` | Open every long quote in the messages, or fold them again; a click on a quote's marker toggles that one. Shown on a message with one. |
+| `-`, `=` | Fold the thread as on LKML: `-` the branch at the cursor (a patch's replies, or a reply's), `=` every branch open, then every patch folded; `←` and `→` in the tree fold and unfold. A round opens unfolded; its folds stay while you read, a collection in the background keeps them, and what arrives comes open. |
 
 Rounds are `plan rN` (designs), `vN rM` (the series, round M of version N), and
 `vN upstream` (version N as posted, with the list's replies). Local rounds never use up

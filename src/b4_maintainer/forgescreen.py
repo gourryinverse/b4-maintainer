@@ -28,13 +28,19 @@ from .forge import Forge, ForgeService, Round, check_base, note_label
 from .model import SashikoReview, Series, SeriesState, SeriesThread, WorkItem
 from .reader import (
     QUOTE_LINES,
+    Place,
     TreeRow,
+    close_branch,
     find_post,
     has_long_quote,
     message_blocks,
+    open_branch,
     post_keys,
+    reveal,
     root_blocks,
     thread_replies,
+    toggle_branch,
+    toggle_every,
     tree_prompt,
     tree_rows,
 )
@@ -91,6 +97,11 @@ class ForgeScreen(Screen[None]):
         Binding('e', 'edit_prompt', 'goal'),
         Binding('c', 'collect', 'collect'),
         Binding('z', 'toggle_quotes', 'quotes'),
+        # The thread folds as on LKML: - a branch, = all; ← and → in the tree.
+        Binding('minus', 'toggle_replies', 'replies', key_display='-'),
+        Binding('equals_sign', 'toggle_all', 'all', key_display='='),
+        Binding('right', 'expand_node', 'expand', show=False),
+        Binding('left', 'collapse_node', 'collapse', show=False),
     ]
     _CLOSED = frozenset({'new', 'remove'})
     _OPEN = frozenset({'sessions', 'reply', 'view', 'upstream', 'edit_prompt', 'collect'})
@@ -117,6 +128,9 @@ class ForgeScreen(Screen[None]):
         self._expand_quotes = False  # z: long quotes open in every message.
         self._sashiko_progress = ''  # The open forge's Sashiko job, as far as it is.
         self._quiet = False  # The reload under way is in the background.
+        # Each round's folds, kept while the app runs (by forge and round): the postings
+        # open, the replies folded (Message-IDs), and the postings seen (new ones open).
+        self._folds: dict[str, tuple[set[str], set[str], set[str]]] = {}
 
     def compose(self) -> ComposeResult:
         yield TabBar('forge')
@@ -164,6 +178,8 @@ class ForgeScreen(Screen[None]):
             return not self.is_open()
         if action in self._OPEN:
             return self.is_open()
+        if action in ('toggle_replies', 'toggle_all', 'expand_node', 'collapse_node'):
+            return self._can_fold(action)
         if action == 'toggle_quotes':
             if not self.is_open():
                 return False
@@ -510,10 +526,71 @@ class ForgeScreen(Screen[None]):
         project = self._open.project if self._open is not None else None
         self._item = WorkItem(series, SeriesState(), project=project, sashiko=review)
         self._thread = thread
-        bots = self.workspace.bots if self.workspace is not None else ()
-        rows = tree_rows(thread, self._item, set(post_keys(thread)), bots=bots)
-        self._rows = [self._note_row(thread, row) for row in rows]
+        expanded, collapsed, seen = self._fold_state()
+        keys = set(post_keys(thread))
+        expanded |= keys - seen  # Open at first, and whatever arrives later.
+        seen |= keys
+        if self._keep_msgid:  # The message kept across a reload: never folded away.
+            reveal(thread, expanded, collapsed, self._keep_msgid)
+        self._rows = self._tree_rows()
         self.call_after_refresh(self._fill_tree)  # Shown first: rows fit its width.
+
+    def _fold_state(self) -> tuple[set[str], set[str], set[str]]:
+        """The selected round's folds: (postings open, replies folded, postings seen)."""
+        forge, rnd = self._open, self._round()
+        key = f'{forge.id if forge else ""}:{rnd.key if rnd else ""}'
+        return self._folds.setdefault(key, (set(), set(), set()))
+
+    def _tree_rows(self) -> list[TreeRow]:
+        if self._thread is None or self._item is None:
+            return []
+        expanded, collapsed, _seen = self._fold_state()
+        bots = self.workspace.bots if self.workspace is not None else ()
+        rows = tree_rows(self._thread, self._item, expanded, bots=bots, collapsed=collapsed)
+        return [self._note_row(self._thread, row) for row in rows]
+
+    def _place(self) -> Optional[Place]:
+        row, _reply = self._message()
+        return (row.key, row.node) if row is not None else None
+
+    def _can_fold(self, action: str) -> bool:
+        place = self._place() if self.is_open() and self._thread is not None else None
+        if place is None or self._thread is None:
+            return False
+        if action in ('expand_node', 'collapse_node'):
+            return self.focused is self.query_one('#forge-tree', OptionList)
+        if action == 'toggle_replies':
+            return bool(thread_replies(self._thread, place[0]))
+        return any(thread_replies(self._thread, k) for k in post_keys(self._thread))
+
+    def _fold_tree(self, how: Any) -> None:
+        """Fold or unfold by *how* (one of reader's), the cursor where it says."""
+        place = self._place()
+        if place is None or self._thread is None:
+            return
+        expanded, collapsed, _seen = self._fold_state()
+        moved = how(self._thread, expanded, collapsed, *place)
+        if moved is None:
+            return
+        shown = self._selected_msgid()
+        self._rows = self._tree_rows()
+        self._fill_tree(moved, shown)
+
+    def action_toggle_replies(self) -> None:
+        """-: fold the branch at the cursor (a posting's replies, or a reply's), or open it."""
+        self._fold_tree(toggle_branch)
+
+    def action_toggle_all(self) -> None:
+        """=: every branch open; when all are, every posting folded."""
+        self._fold_tree(toggle_every)
+
+    def action_expand_node(self) -> None:
+        """→ (in the tree): open the posting or folded branch at the cursor."""
+        self._fold_tree(open_branch)
+
+    def action_collapse_node(self) -> None:
+        """← (in the tree): fold the open branch at the cursor, else its parent's."""
+        self._fold_tree(close_branch)
 
     @staticmethod
     def _note_row(thread: SeriesThread, row: TreeRow) -> TreeRow:
@@ -528,16 +605,22 @@ class ForgeScreen(Screen[None]):
         named = row.label.replace(message.author_name, f'notes: {label} · {message.author_name}', 1)
         return dataclasses.replace(row, label=named)
 
-    def _fill_tree(self) -> None:
+    def _fill_tree(self, place: Optional[Place] = None, shown: str = '') -> None:
+        """The tree from the rows, the cursor on *place* (a fold's), else on the message
+        kept across a reload, else the first; *shown*: the message shown before a fold,
+        left as it is (scroll, opened quotes) when the cursor stays on it."""
         tree = self.query_one('#forge-tree', OptionList)
         with self.prevent(OptionList.OptionHighlighted):
             tree.clear_options()
             width = tree_width(tree)
             tree.add_options([Option(tree_prompt(r, width)) for r in self._rows])
             if self._rows:
+                at = [n for n, r in enumerate(self._rows) if (r.key, r.node) == place]
                 kept = self._row_of(self._keep_msgid) if self._keep_msgid else None
-                tree.highlighted = kept if kept is not None else 0
+                tree.highlighted = at[0] if at else kept if kept is not None else 0
         scroll = self._keep_scroll if self._keep_msgid else None
+        if shown and shown == self._selected_msgid():
+            scroll = self.query_one('#forge-content', TextPane).scroll_y
         self._keep_msgid, self._keep_scroll = '', None
         self._show_message(scroll)
 

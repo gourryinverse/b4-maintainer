@@ -1207,3 +1207,50 @@ async def test_sashiko_takes_the_default_thinking_level(demo_root, tmp_path, pos
         await pilot.press('enter')  # The default.
         await settle(pilot)
         assert ran == [('', 'high')]
+
+
+async def test_the_thread_folds_like_the_lkml_reader(demo_root, tmp_path, posted):
+    app, service = make(demo_root, tmp_path)
+    forge = reviewed(service, posted)
+    first = service.rounds(forge)[0]
+    _series, thread = service.thread(forge, first)
+    asked = service.post_reply(forge, first, thread.patches[0].message.msgid, ME, 'And f2?\n')
+    service.post_reply(forge, first, asked, ME, 'Never mind.\n')
+    async with app.run_test(size=(180, 40)) as pilot:
+        screen = await open_forge(pilot)
+        screen.select_round('v1 r1')
+        await settle(pilot)
+        opened = screen.thread_labels()
+        assert len([x for x in opened if 'Example Maintainer' in x]) == 3  # Open at first.
+        patch = next(n for n, x in enumerate(opened) if x.startswith('▾ ') and '1/' in x)
+        screen.select_message(patch)
+        await pilot.press('minus')  # -: a posting's replies folded,
+        await settle(pilot)
+        assert screen.thread_labels()[patch].startswith('▸ ')
+        assert not any('Example Maintainer' in x for x in screen.thread_labels())
+        await pilot.press('right')  # → opens it again.
+        await settle(pilot)
+        assert screen.thread_labels() == opened
+        # ← on a reply with replies folds its branch: (+1) said, the cursor on it.
+        deeper = next(n for n, x in enumerate(opened) if '│ └─>' in x)  # 'Never mind.'
+        screen.select_message(deeper)
+        content_before = screen.content_text()
+        await pilot.press('left')
+        await settle(pilot)
+        labels = screen.thread_labels()
+        assert screen._selected_msgid() == asked and labels[deeper - 1].endswith('(+1)')
+        assert len(labels) == len(opened) - 1 and screen.content_text() != content_before
+        # A collection in the background keeps the folds.
+        newest = service.rounds(forge)[-1]
+        _series, latest = service.thread(forge, newest)
+        service.post_reply(forge, newest, latest.patches[1].message.msgid, ME, 'An answer.\n')
+        app._forge_collected(forge.id, ['c1: a reply on v1 r2'])
+        await settle(pilot)
+        assert screen.thread_labels() == labels and screen._selected_msgid() == asked
+        await pilot.press('equals_sign')  # =: everything open,
+        await settle(pilot)
+        assert screen.thread_labels() == opened
+        await pilot.press('equals_sign')  # then every posting folded.
+        await settle(pilot)
+        assert all(not x.startswith('▾ ') for x in screen.thread_labels())
+        assert not any('Example Maintainer' in x for x in screen.thread_labels())

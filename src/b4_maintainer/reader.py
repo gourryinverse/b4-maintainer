@@ -368,6 +368,118 @@ def parent_node(replies: tuple[Reply, ...], node: int) -> int:
     return 0
 
 
+# Folding a thread's tree: *expanded* holds the postings open (their keys), *collapsed*
+# the replies whose branches are folded (their Message-IDs). Each changes the sets in
+# place and returns the row the cursor goes to, (key, node), or None when nothing changed.
+
+Place = tuple[str, int]
+
+
+def unfold_ancestors(replies: tuple[Reply, ...], collapsed: set[str], node: int) -> bool:
+    """Unfold every collapsed reply above *node*; whether any was folded."""
+    unfolded = False
+    parent = parent_node(replies, node)
+    while parent:
+        msgid = replies[parent - 1].message.msgid
+        if msgid in collapsed:
+            collapsed.discard(msgid)
+            unfolded = True
+        parent = parent_node(replies, parent)
+    return unfolded
+
+
+def toggle_branch(
+    thread: SeriesThread, expanded: set[str], collapsed: set[str], key: str, node: int
+) -> Place:
+    """-: fold the branch at the cursor (a posting's replies, or one reply's), or unfold
+    it; on a reply without replies of its own, its parent's branch."""
+    if node:
+        replies = thread_replies(thread, key)
+        msgid = replies[node - 1].message.msgid
+        if msgid in collapsed:
+            collapsed.discard(msgid)
+            return key, node
+        if branch(replies, node):
+            collapsed.add(msgid)
+            return key, node
+        parent = parent_node(replies, node)
+        if parent:
+            collapsed.add(replies[parent - 1].message.msgid)
+            return key, parent
+    if key in expanded:
+        expanded.discard(key)
+        return key, 0
+    expanded.add(key)
+    return key, node
+
+
+def open_branch(
+    thread: SeriesThread, expanded: set[str], collapsed: set[str], key: str, node: int
+) -> Optional[Place]:
+    """→: open the posting or folded branch at the cursor."""
+    replies = thread_replies(thread, key)
+    if not node:
+        if replies and key not in expanded:
+            expanded.add(key)
+            return key, 0
+        return None
+    msgid = replies[node - 1].message.msgid
+    if msgid in collapsed:
+        collapsed.discard(msgid)
+        return key, node
+    return None
+
+
+def close_branch(
+    thread: SeriesThread, expanded: set[str], collapsed: set[str], key: str, node: int
+) -> Optional[Place]:
+    """←: fold the open branch at the cursor, else its parent's, moving there."""
+    if not node:
+        if key in expanded:
+            expanded.discard(key)
+            return key, 0
+        return None
+    replies = thread_replies(thread, key)
+    msgid = replies[node - 1].message.msgid
+    if branch(replies, node) and msgid not in collapsed:
+        collapsed.add(msgid)
+        return key, node
+    parent = parent_node(replies, node)
+    if parent:
+        collapsed.add(replies[parent - 1].message.msgid)
+        return key, parent
+    expanded.discard(key)
+    return key, 0
+
+
+def toggle_every(
+    thread: SeriesThread, expanded: set[str], collapsed: set[str], key: str, node: int
+) -> Place:
+    """=: every posting and branch open; when all are already, every posting folded."""
+    keys = {k for k in post_keys(thread) if thread_replies(thread, k)}
+    if collapsed or not keys <= expanded:
+        expanded.clear()
+        expanded.update(keys)
+        collapsed.clear()
+        return key, node
+    expanded.clear()
+    collapsed.clear()
+    return key, 0
+
+
+def reveal(thread: SeriesThread, expanded: set[str], collapsed: set[str], msgid: str) -> bool:
+    """Open the way to message *msgid* (its posting, the folded replies above it);
+    whether anything was folded over it."""
+    for key in post_keys(thread):
+        replies = thread_replies(thread, key)
+        for node, reply in enumerate(replies, 1):
+            if reply.message.msgid == msgid:
+                hidden = key not in expanded
+                expanded.add(key)
+                return unfold_ancestors(replies, collapsed, node) or hidden
+    return False
+
+
 def content_title(thread: SeriesThread, key: str, reply: Optional[Reply], total: int) -> str:
     if reply is not None:
         date = f' · {reply.message.date:%Y-%m-%d %H:%M}' if reply.message.date else ''

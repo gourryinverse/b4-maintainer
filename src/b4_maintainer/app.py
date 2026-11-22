@@ -52,7 +52,7 @@ from .reader import (
     SEVERITY_STYLES,
     TreeRow,
     bare_subject,
-    branch,
+    close_branch,
     content_title,
     find_post,
     finding_anchors,
@@ -60,12 +60,15 @@ from .reader import (
     initially_collapsed,
     initially_expanded,
     message_blocks,
-    parent_node,
+    open_branch,
     post_keys,
     root_blocks,
     thread_replies,
+    toggle_branch,
+    toggle_every,
     tree_prompt,
     tree_rows,
+    unfold_ancestors,
     with_sashiko,
     without_clean_sashiko,
 )
@@ -2415,29 +2418,12 @@ class MaintainerApp(App[None]):
 
         On a reply without replies of its own, fold its parent's branch instead.
         """
-        key, node = self._post_key, self._node
-        if node and self._thread is not None:
-            replies = thread_replies(self._thread, key)
-            msgid = replies[node - 1].message.msgid
-            if msgid in self._collapsed:
-                self._collapsed.discard(msgid)
-                self._render_tree((key, node))
-                return
-            if branch(replies, node):
-                self._collapsed.add(msgid)
-                self._render_tree((key, node))
-                return
-            parent = parent_node(replies, node)
-            if parent:
-                self._collapsed.add(replies[parent - 1].message.msgid)
-                self._render_tree((key, parent))
-                return
-        if key in self._expanded:
-            self._expanded.discard(key)
-            self._render_tree((key, 0))
-        else:
-            self._expanded.add(key)
-            self._render_tree((key, self._node))
+        if self._thread is None:
+            return
+        place = toggle_branch(
+            self._thread, self._expanded, self._collapsed, self._post_key, self._node
+        )
+        self._render_tree(place)
 
     def _select(self, target: tuple[str, int]) -> None:
         """Highlight a posting or reply, expanding its posting when a reply is hidden."""
@@ -2455,67 +2441,35 @@ class MaintainerApp(App[None]):
         """→: open the posting or folded branch under the cursor."""
         if self._thread is None:
             return
-        key, node = self._post_key, self._node
-        replies = thread_replies(self._thread, key)
-        if not node:
-            if replies and key not in self._expanded:
-                self._expanded.add(key)
-                self._render_tree((key, 0))
-            return
-        msgid = replies[node - 1].message.msgid
-        if msgid in self._collapsed:
-            self._collapsed.discard(msgid)
-            self._render_tree((key, node))
+        place = open_branch(
+            self._thread, self._expanded, self._collapsed, self._post_key, self._node
+        )
+        if place is not None:
+            self._render_tree(place)
 
     def action_collapse_node(self) -> None:
         """←: fold the open branch under the cursor, else its parent's, moving there."""
         if self._thread is None:
             return
-        key, node = self._post_key, self._node
-        if not node:
-            if key in self._expanded:
-                self._expanded.discard(key)
-                self._render_tree((key, 0))
-            return
-        replies = thread_replies(self._thread, key)
-        msgid = replies[node - 1].message.msgid
-        if branch(replies, node) and msgid not in self._collapsed:
-            self._collapsed.add(msgid)
-            self._render_tree((key, node))
-            return
-        parent = parent_node(replies, node)
-        if parent:
-            self._collapsed.add(replies[parent - 1].message.msgid)
-            self._render_tree((key, parent))
-        else:
-            self._expanded.discard(key)
-            self._render_tree((key, 0))
+        place = close_branch(
+            self._thread, self._expanded, self._collapsed, self._post_key, self._node
+        )
+        if place is not None:
+            self._render_tree(place)
 
     def action_toggle_all(self) -> None:
         """Expand every posting and branch; if all are open already, collapse every posting."""
         if self._thread is None:
             return
-        keys = [k for k in post_keys(self._thread) if thread_replies(self._thread, k)]
-        if self._collapsed or not set(keys) <= self._expanded:
-            self._expanded, self._collapsed = set(keys), set()
-            self._render_tree((self._post_key, self._node))
-        else:
-            self._expanded, self._collapsed = set(), set()
-            self._render_tree((self._post_key, 0))
+        place = toggle_every(
+            self._thread, self._expanded, self._collapsed, self._post_key, self._node
+        )
+        self._render_tree(place)
 
     def _unfold_ancestors(self, key: str, node: int) -> bool:
         """Unfold every collapsed reply above *node*; return whether any was folded."""
         assert self._thread is not None
-        replies = thread_replies(self._thread, key)
-        unfolded = False
-        parent = parent_node(replies, node)
-        while parent:
-            msgid = replies[parent - 1].message.msgid
-            if msgid in self._collapsed:
-                self._collapsed.discard(msgid)
-                unfolded = True
-            parent = parent_node(replies, parent)
-        return unfolded
+        return unfold_ancestors(thread_replies(self._thread, key), self._collapsed, node)
 
     def action_toggle_quotes(self) -> None:
         """z: every long quote opened, or folded again (a click toggles one); later
