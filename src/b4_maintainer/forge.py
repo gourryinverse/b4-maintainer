@@ -424,6 +424,28 @@ def sashiko_progress(log: str) -> str:
     return f'{done}/{total}'
 
 
+_PATCH_BANNER = re.compile(r'(?m)^--- Patch \[(\d+)\]: .* ---\n?')
+
+
+def inline_sections(text: str, total: int) -> dict[int, str]:
+    """Sashiko's combined inline review, by patch number. A review of several patches
+    puts `--- Patch [N]: subject ---` before each patch with issues and leaves clean
+    ones out; one patch's review has no banner (deps/sashiko local_review.rs,
+    append_patch_inline_review). A banner is the only placement: a review body can quote
+    `commit <sha>` lines of its own."""
+    found = list(_PATCH_BANNER.finditer(text))
+    if not found:
+        return {1: text.strip()} if total == 1 and text.strip() else {}
+    sections: dict[int, str] = {}
+    for at, banner in enumerate(found):
+        end = found[at + 1].start() if at + 1 < len(found) else len(text)
+        body = text[banner.end() : end].strip()
+        if body:
+            part = int(banner[1])
+            sections[part] = f'{sections[part]}\n\n{body}' if part in sections else body
+    return sections
+
+
 def _write(path: pathlib.Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f'.{path.name}.tmp')
@@ -1473,11 +1495,13 @@ class ForgeService:
             patches.append({'patch': part, 'findings': entries})
         self.add_review(forge, rnd, 'sashiko', {'patches': patches})
         _series, thread = self.thread(forge, rnd)
-        sections = re.split(r'(?m)^(?=commit [0-9a-f]{40}$)', data.get('inline_review') or '')
-        sections = [s for s in sections if s.startswith('commit ')]
+        posts = {p.counter: p for p in thread.patches}
+        total = len(data.get('patches') or ()) or len(posts)
         author = AUTHORS['forge-sashiko']
-        for post, section in zip(thread.patches, sections):
-            self.post_reply(forge, rnd, post.message.msgid, author, section.strip() + '\n')
+        sections = inline_sections(data.get('inline_review') or '', total)
+        for part, section in sorted(sections.items()):
+            if part in posts:
+                self.post_reply(forge, rnd, posts[part].message.msgid, author, section + '\n')
         review = merged_review(review_from({'patches': patches}, thread))
         new = sum(1 for raws in by_patch.values() for f in raws if not f.get('preexisting'))
         worst = ''

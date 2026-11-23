@@ -455,9 +455,20 @@ def test_nothing_is_seeded_without_an_upstream_posting(world, tmp_path):
     assert not service.space_repo(forge).exists()
 
 
-def sashiko_output(subjects):
+def sashiko_inline(n, subject, extra=''):
+    """One patch's inline review as Sashiko writes it (a commit header, the quoted diff,
+    its comments), under the banner a multi-patch review puts before each section."""
+    return (
+        f'--- Patch [{n}]: {subject} ---\n'
+        f'commit {str(n) * 40}\nAuthor: Example Maintainer <maintainer@example.org>\n\n'
+        f'{subject}\n\n> +text\n\n[Severity: High]\nIs this right in patch {n}?\n{extra}'
+    )
+
+
+def sashiko_output(subjects, inline=None):
     """`sashiko review --format json` as a local run writes it (trimmed): findings with
-    the patch they are on, and the inline review, one `commit` section per patch."""
+    the patch they are on, and the inline review: a bannered section per patch with
+    issues (deps/sashiko local_review.rs append_patch_inline_review)."""
     findings = [
         {
             'id': 'VF1',
@@ -480,11 +491,8 @@ def sashiko_output(subjects):
             'locations': [],
         },
     ]
-    inline = ''.join(
-        f'commit {str(n) * 40}\nAuthor: Example Maintainer <maintainer@example.org>\n\n'
-        f'{subject}\n\n> +text\n\n[Severity: High]\nIs this right in patch {n}?\n\n'
-        for n, subject in enumerate(subjects, 1)
-    )
+    if inline is None:
+        inline = '\n\n'.join(sashiko_inline(n, s) for n, s in enumerate(subjects, 1))
     return {
         'patches': [{'index': n, 'status': 'present'} for n in (1, 2)],
         'review': {'findings': findings, 'summary': 'two findings'},
@@ -531,6 +539,44 @@ def test_a_sashiko_review_runs_locally_with_pi_and_lands_like_sashikos(world, tm
     assert [r.message.author_email for r in replies] == ['sashiko@forge.local'] * 2
     assert 'Is this right in patch 1?' in thread.patches[0].replies[0].message.body
     assert 'patch 2' not in thread.patches[0].replies[0].message.body
+
+
+def test_sashikos_inline_review_lands_on_the_patch_its_banner_names(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    _repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    binary = tmp_path / 'sashiko'
+    binary.write_text('')
+    service.sashiko_binary = binary
+    subjects = ['demo: add f1', 'demo: add f2']
+    # Patch 1 is clean (Sashiko leaves it out); patch 2's review quotes another commit.
+    quoted = f'\nThis undoes\n\ncommit {"a" * 40}\nAuthor: Someone <s@example.org>\n'
+    inline = sashiko_inline(2, subjects[1], quoted)
+
+    def run(argv, cwd, settings):
+        return 1, json.dumps(sashiko_output(subjects, inline)), ''
+
+    service.sashiko(forge, Round(1, 1), 'provider/model-x', run=run)
+    _series, thread = service.thread(forge, Round(1, 1))
+    first, second = thread.patches
+    assert not first.replies
+    (reply,) = second.replies
+    body = reply.message.body
+    assert body.startswith(f'commit {"2" * 40}\n') and '--- Patch [' not in body
+    assert 'Is this right in patch 2?' in body and f'commit {"a" * 40}' in body
+
+
+def test_the_inline_review_splits_by_sashikos_patch_banners():
+    from b4_maintainer.forge import inline_sections
+
+    assert inline_sections('', 3) == {}
+    assert inline_sections('commit x\n\nOne patch only.\n', 1) == {1: 'commit x\n\nOne patch only.'}
+    text = '--- Patch [2]: b ---\ncommit y\n\nTwo.\n\n--- Patch [5]: e ---\ncommit z\n\nFive.'
+    assert inline_sections(text, 5) == {2: 'commit y\n\nTwo.', 5: 'commit z\n\nFive.'}
+    assert inline_sections('unbannered, many patches', 2) == {}  # Nowhere to put it.
 
 
 def test_sashiko_needs_its_build(world, tmp_path):
