@@ -1507,6 +1507,7 @@ class ForgeService:
         worst = ''
         if review is not None:
             worst = ', '.join(f'{s} {getattr(review, s)}' for s in SEVERITIES if getattr(review, s))
+        self.refresh_context(forge)
         word = 'finding' if new == 1 else 'findings'
         tokens = f'{data.get("tokens_in", 0)} in, {data.get("tokens_out", 0)} out'
         what = f'{new} new {word}' + (f' ({worst})' if worst else '')
@@ -1603,6 +1604,8 @@ class ForgeService:
         if series:
             said.append(series)
         said += self._settle_notes(forge, self._newest_series(forge) if series else None)
+        if said:
+            self.refresh_context(forge)
         return said, sources
 
     def _newest_series(self, forge: Forge) -> Optional[Round]:
@@ -1900,6 +1903,23 @@ class ForgeService:
             self._write_goal(forge, folder)
 
     @_serialized
+    def _context_dir(self, forge: Forge) -> pathlib.Path:
+        return self.space(forge) / 'context' / 'forge'
+
+    def refresh_context(self, forge: Forge) -> Optional[pathlib.Path]:
+        """The forge's context rewritten after mail landed on its list (Sashiko's
+        replies, a session's collected), so running sessions read the threads as they
+        are now; its focus kept. None when no launch wrote one yet."""
+        if not self._context_dir(forge).is_dir():
+            return None
+        try:
+            kept = json.loads((self.forge_dir(forge) / 'focus.json').read_text())
+        except (OSError, ValueError):
+            kept = {}
+        kept = kept if isinstance(kept, dict) else {}
+        focus = self._round_by_key(forge, str(kept.get('round') or ''))
+        return self.write_context(forge, focus, str(kept.get('msgid') or '') if focus else '')
+
     def write_context(
         self, forge: Forge, focus: Optional[Round] = None, msgid: str = ''
     ) -> pathlib.Path:
@@ -1908,10 +1928,13 @@ class ForgeService:
         round (and message *msgid*) the maintainer is reviewing, its thread included."""
         from .sessions.pi import write_thread
 
-        folder = self.space(forge) / 'context' / 'forge'
+        folder = self._context_dir(forge)
         threads = folder / 'rounds'
-        shutil.rmtree(threads, ignore_errors=True)
         threads.mkdir(parents=True, exist_ok=True)
+        _write(  # What refresh_context keeps.
+            self.forge_dir(forge) / 'focus.json',
+            json.dumps({'round': focus.key if focus is not None else '', 'msgid': msgid}),
+        )
         bench = f'b4m/bench/{forge.workbench}'
         (folder / 'README.md').write_text(
             CONTEXT_README.format(
@@ -1932,8 +1955,17 @@ class ForgeService:
         newest: dict[str, Round] = {}
         for rnd in rounds:
             newest[rnd.kind] = rnd
+        names = set()
         for rnd in {*newest.values(), *([focus] if focus is not None else [])}:
-            write_thread(self._maildir(forge, rnd), threads / f'{rnd.key}.mbx')
+            # Each thread replaced whole: a session reading it never finds it missing.
+            tmp = threads / f'.{rnd.key}.mbx.tmp'
+            tmp.unlink(missing_ok=True)
+            if write_thread(self._maildir(forge, rnd), tmp):
+                os.replace(tmp, threads / f'{rnd.key}.mbx')
+                names.add(f'{rnd.key}.mbx')
+        for old in threads.iterdir():
+            if old.name not in names:
+                old.unlink(missing_ok=True)
         trees = self.checkouts(forge)
         if focus is not None:
             info = self.round_info(forge, focus)

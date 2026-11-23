@@ -579,6 +579,49 @@ def test_the_inline_review_splits_by_sashikos_patch_banners():
     assert inline_sections('unbannered, many patches', 2) == {}  # Nowhere to put it.
 
 
+def sashiko_ready(service, tmp_path):
+    binary = tmp_path / 'sashiko'
+    binary.write_text('')
+    service.sashiko_binary = binary
+    out = json.dumps(sashiko_output(['demo: add f1', 'demo: add f2']))
+    return lambda argv, cwd, settings: (1, out, '')
+
+
+def test_replies_landing_after_a_launch_reach_its_context_with_the_focus_kept(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    _repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    _series, thread = service.thread(forge, Round(1, 1))
+    msgid = thread.patches[1].message.msgid
+    folder = service.write_context(forge, Round(1, 1), msgid)  # A companion's launch.
+    mbox = folder / 'rounds' / 'v1-r1.mbx'
+    assert 'sashiko@forge.local' not in mbox.read_text()
+
+    service.sashiko(forge, Round(1, 1), '', run=sashiko_ready(service, tmp_path))
+    assert mbox.read_text().count('sashiko@forge.local') >= 2
+    assert f'The maintainer is on message <{msgid}>' in (folder / 'focus.md').read_text()
+
+    reply = f'In-Reply-To: <{msgid}>\n\nLooked again: still fine.\n'
+    session(service, forge, 's2', 'forge-review-prompts', {'replies/1.txt': reply})
+    assert service.collect(forge) == ['s2: a reply on v1 r1']
+    assert 'Looked again: still fine.' in mbox.read_text()
+    assert f'The maintainer is on message <{msgid}>' in (folder / 'focus.md').read_text()
+
+
+def test_replies_landing_before_any_launch_write_no_context(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    _repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    service.sashiko(forge, Round(1, 1), '', run=sashiko_ready(service, tmp_path))
+    assert not (service.space(forge) / 'context' / 'forge').exists()
+
+
 def test_sashiko_needs_its_build(world, tmp_path):
     _project, service = world
     forge = service.create('Demo', 'linux', 'main', '')

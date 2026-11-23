@@ -364,7 +364,8 @@ make git forget the others. A forge's work on its rounds and checkouts runs one 
 time, however many collections start together.
 
 Sessions read the forge's folder in the workbench context (`forge/README.md` says
-what is there and where results go), leave the series on `forge/<id>/next` in the
+what is there and where results go; its threads are rewritten as mail lands, Sashiko's
+and the sessions' replies, so running sessions read them as they are), leave the series on `forge/<id>/next` in the
 workbench's repository, and their results in `out/forge/`. Each posted round is kept as
 `refs/forge/<id>/vN/rM`, and as a branch: `forge/<id>/vN-rM` (iterate mode) or one
 `forge/<id>/work` rewritten each round (aggressive). Findings are marked like Sashiko's.
