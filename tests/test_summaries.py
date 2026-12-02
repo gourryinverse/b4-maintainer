@@ -127,7 +127,7 @@ def test_a_summary_without_a_sender_reads_as_an_empty_one():
     data['author_name'] = data['author_email'] = None
     series = series_from_dict(data)
     assert (series.author_name, series.author_email) == ('', '')
-    assert VERSION == 4 and 3 in READABLE  # So a refresh reparses them.
+    assert VERSION == 5 and 3 in READABLE  # So a refresh reparses them.
 
 
 def test_a_thread_pruned_while_reading_is_skipped(tmp_path, monkeypatch):

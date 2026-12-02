@@ -208,3 +208,36 @@ def test_an_rfc_without_patch_in_its_prefix_is_a_series(tmp_path):
     [series] = parse_mbox(mail.path)
     assert not series.discussion and [p.counter for p in series.patches] == [1, 2]
     assert 'rfc' in series.prefixes
+
+
+def test_a_tree_notice_in_reply_is_a_reply_under_its_patch(tmp_path):
+    """A maintainer's tree notice ("+ foo.patch added to mm-new branch") answers the patch
+    without Re: or [PATCH], quoting it whole: a reply, not a patch, its quoted trailers
+    not counted (b4 reads it so)."""
+    from b4_maintainer.adapters.b4mbox import load_thread
+
+    quoted = (
+        'The patch titled\n     Subject: mm: two (part 2)\nhas been added to mm-new.\n\n'
+        'Reviewed-by: Reviewer Two <reviewer2@example.org>\n'
+        'Signed-off-by: Tree Keeper <keeper@example.org>\n---\n\n'
+        'diff --git a/mm/b.c b/mm/b.c\n--- a/mm/b.c\n+++ b/mm/b.c\n@@ -1 +1 @@\n-old\n+new\n'
+    )
+    keeper = ('Tree Keeper', 'keeper@example.org')
+    mail = write_series_mbox(
+        tmp_path / 'n.mbx',
+        subject='mm: two',
+        revision=2,
+        patches=[PatchSpec('mm/a.c'), PatchSpec('mm/b.c')],
+        followups=[Followup(2, body=quoted, sender=keeper)],
+    )
+    text = mail.path.read_text()
+    notice = '+ mm-two-part-2.patch added to mm-new branch'
+    assert text.count('Subject: Re: mm: two\n') == 1
+    mail.path.write_text(text.replace('Subject: Re: mm: two\n', f'Subject: {notice}\n'))
+    [series] = parse_mbox(mail.path)
+    assert (series.revision, series.expected, series.complete) == (2, 2, True)
+    assert [p.counter for p in series.patches] == [1, 2]
+    assert not any(p.replied for p in series.patches)
+    thread = load_thread(series)
+    (reply,) = thread.patches[1].replies
+    assert reply.message.subject == notice and not thread.unattached

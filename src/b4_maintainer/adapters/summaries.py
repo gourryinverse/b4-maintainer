@@ -6,9 +6,10 @@ from typing import Any
 
 from ..model import Patch, Series, Tag, Trailers
 
-VERSION = 4  # 2: per-patch Fixes and stable tags; 3: subject prefixes; 4: a sender always.
+VERSION = 5  # 2: per-patch Fixes and stable tags; 3: subject prefixes; 4: a sender always;
+# 5: tree notices in reply ("foo.patch added to mm-new") read as replies, not patches.
 # Older summaries still read (missing fields empty) until a refresh reparses them.
-READABLE = frozenset({1, 2, 3, VERSION})
+READABLE = frozenset({1, 2, 3, 4, VERSION})
 
 
 def _tags(tags: frozenset[Tag]) -> list[list[str]]:
