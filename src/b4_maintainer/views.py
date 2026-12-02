@@ -67,6 +67,14 @@ class ViewIndex:
                         active,
                     )
                 )
+                if prof.fixes_view:  # Staged ones too: a browse of the profile's fixes.
+                    specs.append(
+                        (
+                            View(f'fixes:{prof.id}', prof.fixes_view, 'fixes'),
+                            lambda i, pid=prof.id: pid in i.profiles and i.series.has_fixes,
+                            active,
+                        )
+                    )
         specs += [
             (View('responses', 'Responses', 'builtin'), lambda i: bool(i.unread_msgids), items),
             (

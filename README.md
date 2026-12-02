@@ -467,6 +467,7 @@ lists = ["linux-mm@kvack.org"]
 | `maintainers`, `get_maintainer` | The MAINTAINERS file and the command that answers ownership (default: `scripts/get_maintainer.pl`). |
 | `base_refs`, `track_branches` | Private, in `var/workspace.toml`: read-only bases (`["origin/v*-x"]`), and remote branches kept as local branches (`["origin/scratch/<you>/*"]`). |
 | `[[profiles]]` `id`, `label`, `project`, `lists`, `paths`, `enabled` | Lists you follow. A profile labelled like its project stands in for the project's view. |
+| `fixes_view` | A profile's view of its series with a `Fixes:` tag, Cc'd to stable or not, staged or not, under the profile (`fixes_view = "MM-Fixes"`). |
 | `[browse]` `window_days`, `own_days`, `exclude` | How far back list mail (14) and your own series (365) are kept; subject patterns to skip. |
 | `[refs]` `fetch` | Fetch tracked branches' remotes on `F5` (default true). |
 | `[drafts]` `editor`, `tmux_width` | `auto` (tmux pane, else this terminal), `terminal`, or `app` (the in-app pane). |

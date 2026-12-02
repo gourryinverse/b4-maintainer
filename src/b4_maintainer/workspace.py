@@ -93,7 +93,7 @@ PROJECT_KEYS = frozenset(
         'track_branches',
     }
 )
-PROFILE_KEYS = frozenset({'id', 'label', 'project', 'lists', 'paths', 'enabled'})
+PROFILE_KEYS = frozenset({'id', 'label', 'project', 'lists', 'paths', 'enabled', 'fixes_view'})
 MODEL_KEYS = frozenset({'id', 'model', 'thinking', 'args', 'env', 'enabled'})
 TABLE_KEYS = {
     'layout': frozenset({'three_pane', 'single_pane', 'preview_width', 'quote_lines'}),
@@ -205,6 +205,7 @@ class Profile:
     lists: tuple[str, ...] = ()
     paths: tuple[str, ...] = ()
     enabled: bool = True
+    fixes_view: str = ''  # A sidebar view of the profile's series with a Fixes: tag.
 
     def matches(self, series: Series) -> bool:
         if set(self.lists) & set(series.list_candidates()):
@@ -310,6 +311,7 @@ class Workspace:
                 lists=tuple(list_id(lst) for lst in p.get('lists', [])),
                 paths=tuple(p.get('paths', [])),
                 enabled=p.get('enabled', True),
+                fixes_view=str(p.get('fixes_view', '')),
             )
             for p in config.get('profiles', [])
         )

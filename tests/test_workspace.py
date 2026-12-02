@@ -511,3 +511,42 @@ def test_own_postings_reach_back_a_year_by_default():
     assert Workspace.from_config({}).own_days == 365
     ws = Workspace.from_config({'browse': {'own_days': 0}})
     assert ws.own_days == 0 and ws.warnings == ()
+
+
+def test_a_profiles_fixes_view_lists_its_series_with_a_fixes_tag():
+    """fixes_view: the profile's series with a Fixes: tag, Cc'd to stable or not, staged in
+    a branch or not; right under the profile. Without it there is no such view."""
+    import dataclasses
+
+    def fixing(series, stable=False):
+        patch = dataclasses.replace(
+            series.patches[0], fixes=('0123456789ab ("mm: the bug")',), stable=stable
+        )
+        return dataclasses.replace(series, patches=(patch,))
+
+    config = workspace_config(
+        profiles=[
+            {'id': 'mm', 'label': 'MM', 'project': 'linux', 'lists': LINUX_LISTS,
+             'fixes_view': 'MM-Fixes'},
+            {'id': 'other', 'project': 'linux', 'lists': ['other.example.org']},
+        ]
+    )  # fmt: skip
+    ws = Workspace.from_config(config)
+    fix, stable, staged, plain, elsewhere = build_items(
+        [
+            fixing(make_series('mm: fix a', msgid='a@example.org', lists=LINUX_LISTS)),
+            fixing(make_series('mm: fix b', msgid='b@example.org', lists=LINUX_LISTS), True),
+            fixing(make_series('mm: fix c', msgid='c@example.org', lists=LINUX_LISTS)),
+            make_series('mm: feature', msgid='d@example.org', lists=LINUX_LISTS),
+            fixing(make_series('x: fix', msgid='e@example.org', lists=['other.example.org'])),
+        ],
+        {},
+        ws,
+    )
+    staged = dataclasses.replace(staged, stage='mm/mm-new')
+    idx = ViewIndex(ws, [fix, stable, staged, plain, elsewhere])
+    ids = [v.id for v in idx.views]
+    assert ids[ids.index('profile:mm') + 1] == 'fixes:mm'
+    assert next(v.label for v in idx.views if v.id == 'fixes:mm') == 'MM-Fixes'
+    assert set(idx.items('fixes:mm')) == {fix, stable, staged}
+    assert 'fixes:other' not in ids

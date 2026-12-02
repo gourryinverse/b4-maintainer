@@ -133,6 +133,11 @@ class Series:
         return self.msgids[0] if self.msgids else ''
 
     @property
+    def has_fixes(self) -> bool:
+        """Any patch carries a Fixes: tag (Cc'd to stable or not)."""
+        return any(p.fixes for p in self.patches)
+
+    @property
     def cc_stable(self) -> bool:
         """Any patch Cc's stable: a fix meant for stable kernels."""
         return any(p.stable for p in self.patches)
