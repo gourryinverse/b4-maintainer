@@ -128,9 +128,23 @@ def parse_mbox(path: 'os.PathLike[str] | str') -> list[Series]:
     Offline: lore trailer searches and reroll gap-filling stay disabled so
     completeness and trailers reflect the local mail only.
     """
-    source = os.fspath(path)
-    lmbx = _mailbox(source)
-    return [_series(lser, source) for lser in _revisions(lmbx).values()]
+    return ParsedMailbox(path).series
+
+
+class ParsedMailbox:
+    """A mailbox or maildir parsed once: every revision as parse_mbox finds them, and any
+    one's thread as load_thread loads it, without parsing the mail again."""
+
+    def __init__(self, path: 'os.PathLike[str] | str') -> None:
+        self.source = os.fspath(path)
+        self._lmbx = _mailbox(self.source)
+        self._revisions = _revisions(self._lmbx)
+        self.series = [_series(lser, self.source) for lser in self._revisions.values()]
+
+    def thread(self, series: Series) -> SeriesThread:
+        if series.discussion:
+            return _discussion(series, self._lmbx)
+        return _thread(series, self._lmbx, self._revisions)
 
 
 def _mailbox(source: str) -> 'b4.LoreMailbox':
@@ -174,7 +188,12 @@ def load_thread(series: Series) -> SeriesThread:
     if series.discussion:
         return _discussion(series)
     lmbx = _mailbox(series.source)
-    revisions = _revisions(lmbx)
+    return _thread(series, lmbx, _revisions(lmbx))
+
+
+def _thread(
+    series: Series, lmbx: 'b4.LoreMailbox', revisions: dict[int, 'b4.LoreSeries']
+) -> SeriesThread:
     lser = revisions[series.revision]
     nodes = {node.lmsg.msgid: node for node in build_thread_tree(lmbx)}
     posts = {p.msgid for rev in revisions.values() for p in rev.patches if p is not None}
@@ -229,9 +248,9 @@ def load_thread(series: Series) -> SeriesThread:
     )
 
 
-def _discussion(series: Series) -> SeriesThread:
+def _discussion(series: Series, lmbx: Optional['b4.LoreMailbox'] = None) -> SeriesThread:
     """A conversation without patches: its first message, with every reply beneath it."""
-    lmbx = _mailbox(series.source)
+    lmbx = lmbx if lmbx is not None else _mailbox(series.source)
     nodes = {node.lmsg.msgid: node for node in build_thread_tree(lmbx)}
     first = series.identity.removeprefix('thread:')
 

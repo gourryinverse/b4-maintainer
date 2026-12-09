@@ -2,6 +2,8 @@
 one, and the whole tab is that forge: its rounds, the selected round's thread, and the
 selected message. Escape closes the forge back to the list, then returns to LKML."""
 
+import threading
+
 import pytest
 from forgedata import posted_rounds
 
@@ -109,6 +111,43 @@ async def test_an_earlier_round_shows_its_review(demo_root, tmp_path, posted):
         screen.select_message(next(n for n, x in enumerate(labels) if 'Example Maintainer' in x))
         await settle(pilot)
         assert 'Why f1?' in screen.content_text()
+
+
+async def test_a_round_left_before_it_loads_never_replaces_the_one_selected(
+    demo_root, tmp_path, posted
+):
+    """Moving on from a round still loading: its thread, arriving late, is dropped."""
+    app, service = make(demo_root, tmp_path)
+    reviewed(service, posted)
+    real = service.thread
+    gate, newer = threading.Event(), threading.Event()
+
+    def thread(forge, rnd):
+        if rnd.label == 'v1 r1':
+            gate.wait(10)
+        found = real(forge, rnd)
+        if rnd.label == 'v1 r2':
+            newer.set()
+        return found
+
+    service.thread = thread
+    async with app.run_test(size=(180, 40)) as pilot:
+        screen = await open_tab(pilot)
+        await pilot.press('enter')
+        await settle(pilot)
+        newer.clear()
+        screen.select_round('v1 r1')  # Its load waits at the gate.
+        await pilot.pause()
+        screen.select_round('v1 r2')
+        for _ in range(100):
+            await pilot.pause(0.02)
+            if newer.is_set():
+                break
+        await pilot.pause()
+        gate.set()  # The older load lands after the newer.
+        await settle(pilot)
+        assert screen.selected_round() == 'v1 r2'
+        assert not any('Example Maintainer' in label for label in screen.thread_labels())
 
 
 async def test_escape_closes_the_forge_then_leaves_the_tab(demo_root, tmp_path, posted):

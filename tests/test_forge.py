@@ -104,6 +104,26 @@ def test_an_inline_reply_lands_under_its_patch(service, posted):
     ]
 
 
+def test_a_rounds_mail_is_parsed_once_until_it_changes(service, posted, monkeypatch):
+    """Parsing a round's mail is the forge tab's cost (seconds for a long series): one
+    pass per read, none again while its mail is unchanged, and a reply posted is read."""
+    from b4_maintainer.adapters import b4mbox
+
+    reads = []
+    real = b4mbox._mailbox
+    monkeypatch.setattr(b4mbox, '_mailbox', lambda source: reads.append(source) or real(source))
+    forge = service.create('Demo', 'linux', 'main', '')
+    first = service.post_round(forge, posted[0])
+    _series, thread = service.thread(forge, first)
+    assert len(reads) == 1
+    assert service.thread(forge, first)[1] == thread
+    assert len(reads) == 1
+    service.post_reply(forge, first, thread.patches[0].message.msgid, ME, 'Why?\n')
+    _series, thread = service.thread(forge, first)
+    assert len(reads) == 2
+    assert [r.message.body.strip() for r in thread.patches[0].replies] == ['Why?']
+
+
 def test_replying_to_a_message_not_in_the_round_is_refused(service, posted):
     forge = service.create('Demo', 'linux', 'main', '')
     first = service.post_round(forge, posted[0])

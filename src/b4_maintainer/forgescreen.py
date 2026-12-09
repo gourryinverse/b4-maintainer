@@ -22,6 +22,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Footer, OptionList, Static
 from textual.widgets.option_list import Option
+from textual.worker import get_current_worker
 
 from .branchscreen import Ask, Menu, Pick
 from .forge import Forge, ForgeService, Round, check_base, note_label
@@ -240,15 +241,22 @@ class ForgeScreen(Screen[None]):
 
     def _work(self, call: Callable[[], Any], done: Callable[[Any], None], group: str) -> None:
         """Run blocking *call* in a worker; *done* gets its result on the UI thread, or the
-        status line its error."""
+        status line its error. A newer worker in *group* supersedes it: a thread cannot be
+        stopped, so its result is dropped instead (a round left before it loaded)."""
 
         def work() -> None:
+            worker = get_current_worker()
             try:
                 result = call()
             except Exception as exc:
                 self.app.call_from_thread(self._status, f'Forge: {exc}')
                 return
-            self.app.call_from_thread(done, result)
+
+            def deliver() -> None:  # On the UI thread, where workers are superseded.
+                if not worker.is_cancelled:
+                    done(result)
+
+            self.app.call_from_thread(deliver)
 
         self.run_worker(work, thread=True, group=group, exclusive=True)
 

@@ -39,7 +39,7 @@ from dataclasses import dataclass, replace
 from email.message import EmailMessage
 from typing import Any, Callable, Optional, Sequence
 
-from .adapters.b4mbox import load_thread, parse_mbox
+from .adapters.b4mbox import ParsedMailbox, load_thread
 from .adapters.sessiontree import LOCKED, lock_worktrees
 from .model import (
     SEVERITIES,
@@ -446,6 +446,26 @@ def inline_sections(text: str, total: int) -> dict[int, str]:
     return sections
 
 
+def _mail_stamp(maildir: pathlib.Path) -> tuple[Any, ...]:
+    """A round's mail as it is now: each message file (its folder, name, size, and
+    modification time) and the round's record; any message added, removed, flagged, or
+    rewritten changes it."""
+    found = []
+    for path in (maildir / 'new', maildir / 'cur', maildir.parent / 'round.toml'):
+        try:
+            if path.is_dir():
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        st = entry.stat()
+                        found.append((path.name, entry.name, st.st_size, st.st_mtime_ns))
+            else:
+                st = path.stat()
+                found.append(('', path.name, st.st_size, st.st_mtime_ns))
+        except OSError:  # Not there (yet): part of what the stamp says.
+            continue
+    return tuple(sorted(found))
+
+
 def _write(path: pathlib.Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f'.{path.name}.tmp')
@@ -533,6 +553,11 @@ class ForgeService:
         self.sashiko_prompts: Optional[pathlib.Path] = None
         self._locks: dict[str, threading.RLock] = {}
         self._locks_lock = threading.Lock()
+        # Each round's thread as last read, by its maildir, with the mail it was read
+        # from (see _mail_stamp): parsing a long series takes seconds, and the forge tab
+        # reads a round again whenever it is selected.
+        self._threads: dict[pathlib.Path, tuple[tuple[Any, ...], tuple[Series, SeriesThread]]] = {}
+        self._threads_lock = threading.Lock()
 
     def _lock(self, forge: Forge) -> threading.RLock:
         with self._locks_lock:
@@ -741,8 +766,22 @@ class ForgeService:
         return forge
 
     def thread(self, forge: Forge, rnd: Round) -> tuple[Series, SeriesThread]:
-        """The round's posting and its discussion, as the reader reads any thread."""
+        """The round's posting and its discussion, as the reader reads any thread; read
+        again only once its mail changed."""
         maildir = self._maildir(forge, rnd)
+        stamp = _mail_stamp(maildir)
+        with self._threads_lock:
+            kept = self._threads.get(maildir)
+        if kept is not None and kept[0] == stamp:
+            return kept[1]
+        found = self._read_thread(forge, rnd, maildir)
+        with self._threads_lock:
+            self._threads[maildir] = (stamp, found)
+        return found
+
+    def _read_thread(
+        self, forge: Forge, rnd: Round, maildir: pathlib.Path
+    ) -> tuple[Series, SeriesThread]:
         if rnd.kind == 'plan':
             msgid = str(self.round_info(forge, rnd).get('msgid', ''))
             series = Series(
@@ -760,13 +799,14 @@ class ForgeService:
                 discussion=True,
             )
             return series, load_thread(series)
-        found = parse_mbox(maildir)
+        parsed = ParsedMailbox(maildir)
+        found = parsed.series
         if not found:
             raise ForgeError(f'{rnd.label} holds no posting')
         series = found[-1]
         if rnd.kind == 'upstream':
             series = next((s for s in found if s.revision == rnd.cycle), series)
-        thread = load_thread(series)
+        thread = parsed.thread(series)
         if thread.cover is not None:  # The round's notes first under its cover letter.
             cover = replace(thread.cover, replies=_notes_first(thread.cover.replies))
             thread = replace(thread, cover=cover)
