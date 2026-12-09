@@ -90,7 +90,10 @@ class LaunchResult:
 
 class LaunchDialog(ModalScreen[Optional[LaunchResult]]):
     DEFAULT_CSS = """
-    LaunchDialog { align: center middle; }
+    /* Opaque: behind a translucent modal, Textual (8.2) draws and tints the whole screen
+       beneath on each repaint (each focus move), slow over a long series list. Drop once
+       Textual keeps the tinted background between repaints. */
+    LaunchDialog { align: center middle; background: $background; }
     LaunchDialog > Vertical {
         width: 150; max-width: 95%; height: 90%;
         border: solid $accent; background: $panel;

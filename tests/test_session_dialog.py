@@ -75,6 +75,29 @@ async def test_f1_opens_a_dialog_for_the_selected_series(demo_root, store, runne
         assert dialog.selected('model') == 'default'
 
 
+async def test_moving_through_the_dialog_never_redraws_the_screen_beneath(
+    demo_root, store, runner, monkeypatch
+):
+    """The screen beneath (thousands of rows on a busy list) is not drawn and tinted
+    again each time the dialog repaints, as Textual does behind a translucent one:
+    moving between its sections stays quick."""
+    from textual.renderables.background_screen import BackgroundScreen
+
+    app = make_app(demo_root, store, runner)
+    async with app.run_test(size=(180, 50)) as pilot:
+        dialog = await open_dialog(pilot)
+        drawn = []
+        real = BackgroundScreen.__rich_console__
+        monkeypatch.setattr(
+            BackgroundScreen, '__rich_console__', lambda s, c, o: drawn.append(1) or real(s, c, o)
+        )
+        for key in ['tab', 'down'] * 6 + ['shift+tab'] * 6:
+            await pilot.press(key)
+        await pilot.pause()
+        assert app.screen is dialog
+        assert drawn == []
+
+
 async def test_escape_cancels_without_launching(demo_root, store, runner):
     app = make_app(demo_root, store, runner)
     async with app.run_test(size=(180, 50)) as pilot:
