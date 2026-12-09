@@ -200,7 +200,22 @@ class Overview:
 
 
 def disk_usage(path: pathlib.Path) -> int:
-    """Bytes allocated under *path*, not following symlinks."""
+    """Bytes allocated under *path*, not following symlinks: du's count, so a kernel tree
+    (tens of thousands of files) is not walked in Python, holding the interpreter and the
+    app's interface meanwhile; walked here only where du cannot run."""
+    try:
+        run = subprocess.run(
+            ['du', '-sk', '--', str(path)],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+        return int(run.stdout.split()[0]) * 1024  # Its total even past unreadable files.
+    except (OSError, ValueError, IndexError):
+        return _walked_usage(path)
+
+
+def _walked_usage(path: pathlib.Path) -> int:
     total = 0
     for top, dirs, files in os.walk(path):
         for name in dirs + files:

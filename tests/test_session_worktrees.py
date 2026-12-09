@@ -112,6 +112,24 @@ def test_a_tree_being_prepared_is_not_removed(setup):
     assert (trees / 'p').exists()
 
 
+def test_a_trees_size_is_measured_without_walking_it_in_python(setup, monkeypatch):
+    """A kernel tree holds tens of thousands of files: walked in Python, each takes the
+    interpreter for most of a second and the app's interface waits; du measures it."""
+    import os
+
+    hub, runner, trees = setup
+    tree = make_tree(trees / 'a')
+    (trees / 'a' / 'big.bin').write_bytes(b'x' * 1_000_000)
+    runner.add(make_record('a', mode='worktree', worktree=tree), alive=False)
+
+    def walk(*_args, **_kwargs):
+        raise AssertionError('a tree walked in Python')
+
+    monkeypatch.setattr(os, 'walk', walk)
+    [info] = hub.overview().worktrees
+    assert info.bytes is not None and info.bytes >= 1_000_000
+
+
 def test_a_trees_extra_checkouts_count_toward_its_size(setup, tmp_path):
     hub, runner, trees = setup
     tree = make_tree(trees / 'a')
