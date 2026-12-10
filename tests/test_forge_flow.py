@@ -259,6 +259,58 @@ def test_fold_makes_or_rerolls_the_projects_prep_branch(world, tmp_path):
     assert git('show', f'{branch}~1:f1', cwd=project) == 'uno'
 
 
+def test_fold_takes_the_rounds_cover_letter_keeping_tracking_and_recipients(world, tmp_path):
+    from b4_maintainer.adapters.prep import cover_recipients, cover_text, ensure_recipient
+
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    _repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    wt = tmp_path / 'var' / 'branches' / 'linux' / forge.id
+    branch = service.fold(forge, Round(1, 1), project, wt)
+    assert cover_text(project, branch).startswith('demo: two files\n\nAdd two files.')
+    ensure_recipient(project, wt, branch, 'list@example.org')  # As Branches does to send.
+    tracking = git('log', '-1', '--format=%B', f'{branch}~2', cwd=project)
+    change_id = next(line for line in tracking.splitlines() if 'change-id' in line)
+    reworded = 'demo: two files\n\nAdd two files, reworded.\n\nChanges in r2:\n- f1 says uno\n'
+    commit_series(checkout, forge, ['uno\n', 'two\n'])
+    session(service, forge, 's2', 'forge-rework', {'cover.md': reworded})
+    service.collect(forge)
+    service.fold(forge, Round(1, 2), project, wt)
+    cover = cover_text(project, branch)
+    assert 'Add two files, reworded.' in cover and 'Changes in r2:' in cover
+    assert cover_recipients(cover) == ([('', 'list@example.org')], [])
+    assert change_id in git('log', '-1', '--format=%B', f'{branch}~2', cwd=project)
+
+
+def test_fold_of_a_forge_from_upstream_replaces_the_postings_cover(world, tmp_path, monkeypatch):
+    """Online, the prep branch continues the upstream posting (b4 prep -F --cover-only, its
+    change-id kept), which brings that posting's cover: the round's replaces it."""
+    import dataclasses
+
+    from b4_maintainer.adapters import prep
+
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    forge = dataclasses.replace(forge, origin='posted@example.org')
+    service.online = True
+    _repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+
+    def from_thread(repo, tree, name, fork, msgid, cover_only=False):
+        assert msgid == 'posted@example.org' and cover_only
+        return prep.cut_prep(repo, tree, name, fork, 'demo: v1\n\nThe cover as posted.\n')
+
+    monkeypatch.setattr(prep, 'prep_from_thread', from_thread)
+    branch = service.fold(forge, Round(1, 1), project, tmp_path / 'wt')
+    cover = prep.cover_text(project, branch)
+    assert 'Add two files.' in cover and 'as posted' not in cover
+
+
 @pytest.fixture(scope='module')
 def posted(tmp_path_factory):
     return posted_rounds(tmp_path_factory)

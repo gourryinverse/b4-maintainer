@@ -462,12 +462,29 @@ def move_prep(repo: pathlib.Path, branch: str, onto: str, expected: str) -> Pluc
 
 
 def reroll_prep(
-    repo: pathlib.Path, branch: str, onto: str, shas: Sequence[str], expected: str
+    repo: pathlib.Path,
+    branch: str,
+    onto: str,
+    shas: Sequence[str],
+    expected: str,
+    cover: str = '',
 ) -> PluckResult:
     """The prep branch's next revision: b4's cover commit (and tracking) recreated on
-    *onto*, then *shas* (commits *repo* has) in place of the branch's own. A conflict, a
+    *onto*, then *shas* (commits *repo* has) in place of the branch's own; *cover*: its
+    cover letter replaced (its To/Cc kept when *cover* names nobody). A conflict, a
     moved branch, or a checked-out one changes nothing."""
-    return _rebuild(repo, branch, onto, list(shas), expected, f'new commits on {onto[:12]}')
+    note = f'new commits on {onto[:12]}'
+    return _rebuild(repo, branch, onto, list(shas), expected, note, cover)
+
+
+def with_recipients(cover: str, old: str) -> str:
+    """*cover*, given *old*'s To/Cc lines when it names nobody itself."""
+    if any(cover_recipients(cover)):
+        return cover
+    tos, ccs = cover_recipients(old)
+    lines = [f'To: {email.utils.formataddr(a)}' for a in tos]
+    lines += [f'Cc: {email.utils.formataddr(a)}' for a in ccs]
+    return f'{cover.rstrip()}\n\n' + '\n'.join(lines) if lines else cover
 
 
 def _rebuild(
@@ -477,8 +494,10 @@ def _rebuild(
     commits: Optional[list[str]],
     expected: str,
     note: str,
+    new_cover: str = '',
 ) -> PluckResult:
-    """*branch* as b4's cover commit on *onto* followed by *commits* (None: its own)."""
+    """*branch* as b4's cover commit on *onto* followed by *commits* (None: its own); its
+    cover letter *new_cover* when given (b4's tracking kept)."""
     tip = _git(repo, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}', check=False)
     if tip.returncode != 0:
         return PluckResult(False, error=f'{branch} does not exist')
@@ -495,6 +514,10 @@ def _rebuild(
     fields = _git(repo, 'log', '-1', '--date=raw', '--format=%an%x00%ae%x00%ad', cover).stdout
     name, author_email, date = fields.rstrip('\n').split('\x00')
     message = _git(repo, 'log', '-1', '--format=%B', cover).stdout
+    if new_cover.strip() and TRACKING in message:
+        before, after = message.split(TRACKING, 1)
+        text = with_recipients(new_cover.strip(), before.strip())
+        message = text + before[len(before.rstrip()) :] + TRACKING + after
     tree = _git(repo, 'rev-parse', f'{onto}^{{tree}}').stdout.strip()
     made = subprocess.run(
         ['git', 'commit-tree', tree, '-p', onto],

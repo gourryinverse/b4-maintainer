@@ -2110,9 +2110,10 @@ class ForgeService:
         self, forge: Forge, rnd: Round, project_repo: pathlib.Path, worktree: pathlib.Path
     ) -> str:
         """Round *rnd*'s series as a b4 prep branch in the project, `b4/<forge id>`: made
-        on the round's fork with its cover letter, or, when it exists, its commits
-        replaced (its cover and tracking kept: the next send is the next revision). The
-        branch to send from Branches."""
+        on the round's fork (continuing the upstream posting when there is one), or, when
+        it exists, its commits replaced; the round's cover letter either way (b4's
+        tracking kept: the next send is the next revision; its To/Cc kept when the
+        round's cover names nobody). The branch to send from Branches."""
         from .adapters.prep import cover_text, reroll_prep
 
         info = self.round_info(forge, rnd)
@@ -2137,7 +2138,7 @@ class ForgeService:
         if worktree.exists():
             self._at_version(project_repo, worktree, branch, rnd.cycle)
         tip = _git(project_repo, 'rev-parse', f'refs/heads/{branch}')
-        result = reroll_prep(project_repo, branch, info['fork'], shas, tip)
+        result = reroll_prep(project_repo, branch, info['fork'], shas, tip, cover)
         _git(project_repo, 'update-ref', '-d', ref, check=False)
         if not result.ok:
             raise ForgeError(f'cannot fold {rnd.label}: {result.error}')
