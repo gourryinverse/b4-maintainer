@@ -50,7 +50,7 @@ from .model import (
     Series,
     SeriesThread,
 )
-from .workbench import Entry, Workbench, WorkbenchStore
+from .workbench import Entry, Workbench, WorkbenchStore, set_base
 
 MODES = ('iterate', 'aggressive')
 _KEYS = frozenset({'label', 'project', 'base', 'mode', 'workbench', 'origin'})
@@ -2143,3 +2143,77 @@ class ForgeService:
         if not result.ok:
             raise ForgeError(f'cannot fold {rnd.label}: {result.error}')
         return branch
+
+    @_serialized
+    def rebase(self, forge: Forge, base: str, project: pathlib.Path) -> str:
+        """*forge* moved onto *base* as the project names it now (the same base: its
+        latest; blocking): the series on `forge/<id>/next` replayed there (its old tip kept
+        as refs/b4m/forge/<id>/before-rebase) and posted as the next round, sessions' trees
+        starting there, the forge and its workbench on *base*. A conflict, or the branch
+        checked out in a session's tree, changes nothing. What it did."""
+        from .adapters.bases import _replay
+        from .space import space_key
+
+        new = base_commit(project, base)
+        workbench = self.benches.get(forge.workbench)
+        entry = workbench.entry(forge.project) if workbench is not None else None
+        if entry is not None and entry.items:
+            raise ForgeError(
+                f'its workbench applies items on {forge.base or "its base"}: '
+                'move that from the Workbench tab'
+            )
+        repo = self.space_repo(forge)
+        bench = f'refs/heads/b4m/bench/{forge.workbench}'
+        next_ref = f'refs/heads/{forge.next_branch}'
+        old = tip = moved = ''
+        if (repo / 'HEAD').is_file():
+            listed = _git(repo, 'worktree', 'list', '--porcelain', check=False)
+            for block in listed.split('\n\n'):
+                lines = block.splitlines()
+                if f'branch {next_ref}' in lines:
+                    path = lines[0].removeprefix('worktree ')
+                    raise ForgeError(
+                        f'{forge.next_branch} is checked out in {path}: '
+                        'end that session (or switch its branch) first'
+                    )
+            old = _git(repo, 'rev-parse', '--verify', '--quiet', bench, check=False)
+            tip = _git(repo, 'rev-parse', '--verify', '--quiet', next_ref, check=False)
+        if tip and old and tip != old:
+            ancestor = subprocess.run(
+                ['git', 'merge-base', '--is-ancestor', old, tip], cwd=repo, capture_output=True
+            )
+            if ancestor.returncode != 0:
+                raise ForgeError(
+                    f"{forge.next_branch} does not start at the forge's base: move it yourself"
+                )
+            shas = _git(repo, 'rev-list', '--reverse', f'{old}..{tip}').split()
+            result = _replay(repo, new, shas)
+            if not result.ok:
+                why = f': {result.detail}' if result.detail else ''
+                raise ForgeError(
+                    f'{forge.next_branch} does not go onto {base} ({new[:12]}): '
+                    f'{result.failed or result.error} conflicts{why}'
+                )
+            moved = result.tip
+        elif tip:
+            moved = new  # Nothing of its own yet: it starts at the new base too.
+        if old:
+            _git(repo, 'update-ref', bench, new, old)
+            key = space_key(bench.removeprefix('refs/heads/'))
+            _git(repo, 'config', f'b4m.space.{key}.base', new)
+        if tip:
+            _git(repo, 'update-ref', f'refs/b4m/forge/{forge.id}/before-rebase', tip)
+            _git(repo, 'update-ref', next_ref, moved, tip)
+            seeded = self.forge_dir(forge) / 'seeded'
+            words = seeded.read_text().split() if seeded.is_file() else []
+            if words[2:3] == [tip]:  # Still as seeded: no session's work to post.
+                _write(seeded, f'{words[0]} {words[1]} {moved}\n')
+        if base != forge.base:
+            forge = replace(forge, base=base)
+            self.store.save(forge)
+            if workbench is not None:
+                self.benches.save(set_base(workbench, forge.project, base))
+        said = f'{forge.label} on {base} ({new[:12]})'
+        posted = self._collect_series(forge) if tip else ''
+        self.refresh_context(forge)
+        return f'{said}; {posted}' if posted else said

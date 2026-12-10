@@ -1292,3 +1292,34 @@ async def test_the_thread_folds_like_the_lkml_reader(demo_root, tmp_path, posted
         await settle(pilot)
         assert all(not x.startswith('▾ ') for x in screen.thread_labels())
         assert not any('Example Maintainer' in x for x in screen.thread_labels())
+
+
+async def test_u_b_moves_the_forge_onto_a_base_asked_for(demo_root, tmp_path, monkeypatch):
+    """u b asks for the base (the forge's own given: its latest), then moves the forge
+    there in the background; the forge shows its new base."""
+    import dataclasses
+
+    app, service = make(demo_root, tmp_path)
+    forge = service.create('Demo', 'linux', 'main', '')
+    calls = []
+
+    def rebase(forge, base, project):
+        calls.append((base, project))
+        service.store.save(dataclasses.replace(forge, base=base))
+        return f'Demo on {base} (0123456789ab)'
+
+    monkeypatch.setattr(service, 'rebase', rebase)
+    async with app.run_test(size=(180, 40)) as pilot:
+        screen = await open_forge(pilot)
+        await pilot.press('u', 'b')
+        await settle(pilot)
+        assert isinstance(app.screen, Ask)
+        assert app.screen.query_one('Input').value == 'main'
+        app.screen.query_one('Input').value = ''
+        await pilot.press(*'stable', 'enter')
+        await settle(pilot)
+        ((base, project),) = calls
+        assert base == 'stable' and project.name == 'linux'
+        assert 'Demo on stable (0123456789ab)' in screen.status_text()
+        assert screen._open.base == 'stable'
+    assert forge.base == 'main'

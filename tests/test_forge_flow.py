@@ -311,6 +311,76 @@ def test_fold_of_a_forge_from_upstream_replaces_the_postings_cover(world, tmp_pa
     assert 'Add two files.' in cover and 'as posted' not in cover
 
 
+def advance(project, name, text, message):
+    """The project's main moves on: a commit changing *name*."""
+    (project / name).write_text(text)
+    git('add', name, cwd=project)
+    git('commit', '-q', '-m', message, cwd=project)
+    return git('rev-parse', 'HEAD', cwd=project)
+
+
+def test_a_forge_moves_to_its_bases_latest_with_its_series_replayed(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    old = git('rev-parse', forge.next_branch, cwd=repo)
+    latest = advance(project, 'other', 'news\n', 'base: moves on')
+    said = service.rebase(forge, 'main', project)
+    assert said == f'Demo on main ({latest[:12]}); the series on {forge.next_branch}, as v1 r2'
+    bench = git('rev-parse', f'b4m/bench/{forge.workbench}', cwd=repo)
+    assert bench == latest
+    log = git('log', '--format=%s', f'{latest}..{forge.next_branch}', cwd=repo).splitlines()
+    assert log == ['demo: add f2', 'demo: add f1']
+    assert git('show', f'{forge.next_branch}:other', cwd=repo) == 'news'
+    assert git('rev-parse', f'refs/b4m/forge/{forge.id}/before-rebase', cwd=repo) == old
+    assert service.store.get(forge.id).base == 'main'
+    info = service.round_info(forge, Round(1, 2))  # The move, as a round to fold or diff.
+    assert info['fork'] == latest
+    _series, thread = service.thread(forge, Round(1, 2))
+    assert thread.cover.message.subject.endswith('demo: two files')
+
+
+def test_a_forge_moves_to_another_base_and_its_workbench_with_it(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n'])
+    git('branch', 'stable', 'main', cwd=project)
+    service.rebase(forge, 'stable', project)
+    assert service.store.get(forge.id).base == 'stable'
+    assert service.benches.get(forge.workbench).entry('linux').base == 'stable'
+    assert (
+        'Base: stable'
+        in (service.write_context(service.store.get(forge.id)) / 'state.md').read_text()
+    )
+
+
+def test_a_new_base_the_series_conflicts_with_changes_nothing(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    before = git('rev-parse', forge.next_branch, f'b4m/bench/{forge.workbench}', cwd=repo)
+    advance(project, 'f1', 'ein\n', 'base: takes f1 its own way')
+    with pytest.raises(ForgeError, match='demo: add f1'):
+        service.rebase(forge, 'main', project)
+    assert git('rev-parse', forge.next_branch, f'b4m/bench/{forge.workbench}', cwd=repo) == before
+
+
+def test_a_series_branch_checked_out_in_a_session_is_not_moved(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n'])
+    git('checkout', '-q', forge.next_branch, cwd=checkout)
+    advance(project, 'other', 'news\n', 'base: moves on')
+    with pytest.raises(ForgeError, match='checked out'):
+        service.rebase(forge, 'main', project)
+
+
 @pytest.fixture(scope='module')
 def posted(tmp_path_factory):
     return posted_rounds(tmp_path_factory)

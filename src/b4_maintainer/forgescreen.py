@@ -824,8 +824,9 @@ class ForgeScreen(Screen[None]):
         choices = [
             ('fold', "fold the selected round into the project's prep branch", 'f'),
             ('harvest', 'harvest an upstream posting as the next input', 'h'),
+            ('base', "move the forge onto a new base (or its own base's latest)", 'b'),
         ]
-        actions = {'fold': self._fold, 'harvest': self._harvest}
+        actions = {'fold': self._fold, 'harvest': self._harvest, 'base': self._move_base}
 
         def picked(key: Optional[str]) -> None:
             if key in actions:
@@ -1333,6 +1334,29 @@ class ForgeScreen(Screen[None]):
             'It is made, or its commits are replaced. [y|N]'
         )
         self.app.push_screen(Confirm(prompt), answered)
+
+    def _move_base(self) -> None:
+        """u b: the forge onto a base (its own again: that base's latest): its series
+        replayed there and posted as the next round, sessions' trees starting there. A
+        conflict changes nothing."""
+        forge = self._open
+        if forge is None:
+            return
+        service = self.service
+        checkout = self._checkout(forge)
+
+        def moved(said: str) -> None:
+            self._open = service.store.get(forge.id) or forge
+            self._reopen('', said)
+
+        def given(base: Optional[str]) -> None:
+            if base is None or not base.strip():
+                return
+            self._status(f'Moving {forge.label} onto {base.strip()}…')
+            self._work(lambda: service.rebase(forge, base.strip(), checkout), moved, 'forge-base')
+
+        title = f'Move {forge.label} onto which base? (its own again: its latest)'
+        self.app.push_screen(Ask(title, forge.base), given)
 
     def _harvest(self) -> None:
         """u h: an upstream posting of this series (its thread from the mail cache, with the
