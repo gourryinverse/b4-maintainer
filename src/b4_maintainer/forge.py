@@ -381,6 +381,20 @@ def _why(result: Any) -> str:
     return result.error or 'git failed'
 
 
+def _behind(repo: pathlib.Path, commit: str, other: str) -> bool:
+    """*commit* is in *other*'s history. Never fetched for (a partial clone fetches a
+    missing object from its remote, minutes offline): a missing one is not behind."""
+    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
+    run = subprocess.run(
+        ['git', 'merge-base', '--is-ancestor', commit, other],
+        cwd=repo,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        env=env,
+    )
+    return run.returncode == 0
+
+
 def _project_of(repo: pathlib.Path) -> Optional[pathlib.Path]:
     """The project a space's repository was cloned from (`--shared`: its objects borrowed
     from the project's, named in objects/info/alternates), or None."""
@@ -1749,12 +1763,13 @@ class ForgeService:
     def _follow_base(self, forge: Forge, repo: pathlib.Path, tip: str) -> None:
         """The bench moved to where *tip* (the series) now leaves the forge's base, when a
         session rebased it onto a newer commit of it: the series is then only its own
-        commits, and sessions' trees start there too. Not with workbench items (the
-        bench is more than the base) nor when the base cannot be read."""
-        workbench = self.benches.get(forge.workbench)
-        entry = workbench.entry(forge.project) if workbench is not None else None
+        commits, and sessions' trees start there too. Only while the bench is all base
+        history, now (behind the new fork) or before (behind an earlier value of a base
+        rewritten upstream, as mm-new is): commits applied on it (a workbench item's)
+        would be lost. Listed items need not be on it: taken into the series, or
+        upstream. Not when the base cannot be read."""
         project = _project_of(repo)
-        if (entry is not None and entry.items) or project is None:
+        if project is None:
             return
         bench = f'refs/heads/b4m/bench/{forge.workbench}'
         old = _git(repo, 'rev-parse', '--verify', '--quiet', bench, check=False)
@@ -1765,10 +1780,10 @@ class ForgeService:
         fork = _git(repo, 'merge-base', tip, latest, check=False)
         if not old or not fork or fork == old:
             return
-        newer = subprocess.run(
-            ['git', 'merge-base', '--is-ancestor', old, fork], cwd=repo, capture_output=True
+        earlier = forge.base and _git(
+            project, 'log', '-g', '--format=%H', forge.base, '--', check=False
         )
-        if newer.returncode == 0:
+        if any(_behind(repo, old, c) for c in [fork, *dict.fromkeys(earlier.split())]):
             self._move_bench(repo, bench, old, fork)
 
     @staticmethod

@@ -405,6 +405,75 @@ def test_a_series_a_session_rebased_onto_its_bases_latest_posts_from_there(world
     assert git('rev-parse', f'{branch}~3', cwd=project) == latest
 
 
+def test_a_bench_listing_items_but_holding_only_its_base_follows_a_rebase(world, tmp_path):
+    """A workbench item whose commits are not on the bench (taken into the series, say, or
+    upstream): the bench is the base alone, so it follows the series' rebase as without."""
+    from b4_maintainer.workbench import add_series
+
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    bench = service.benches.get(forge.workbench)
+    service.benches.save(add_series(bench, 'linux', 'demo-dependency', 1, 'demo: dependency'))
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    for n in range(3):
+        latest = advance(project, f'other{n}', 'news\n', f'base: moves on {n}')
+    git('rebase', '-q', '--onto', latest, 'main', cwd=checkout)
+    git('branch', '-f', forge.next_branch, 'HEAD', cwd=checkout)
+    assert service.collect(forge)[-1] == f'the series on {forge.next_branch}, as v1 r2'
+    assert git('rev-parse', f'b4m/bench/{forge.workbench}', cwd=repo) == latest
+    assert len(service.thread(forge, Round(1, 2))[1].patches) == 2
+
+
+def test_a_series_rebased_onto_a_base_that_was_itself_rebased_follows_it(world, tmp_path):
+    """A base rewritten upstream (mm-new, linux-next): the bench, an earlier value of it, is
+    no longer in its history, but was the base; it follows the series there too."""
+    project, service = world
+    advance(project, 'early', 'early\n', 'base: early')
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    old = git('rev-parse', f'b4m/bench/{forge.workbench}', cwd=repo)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    git('reset', '-q', '--hard', 'HEAD~1', cwd=project)  # The base is rewritten.
+    advance(project, 'early', 'early, reworded\n', 'base: early, reworded')
+    latest = advance(project, 'other', 'news\n', 'base: moves on')
+    git('fetch', '-q', str(project), 'main', cwd=repo)
+    git('rebase', '-q', '--onto', latest, old, cwd=checkout)
+    git('branch', '-f', forge.next_branch, 'HEAD', cwd=checkout)
+    assert service.collect(forge)[-1] == f'the series on {forge.next_branch}, as v1 r2'
+    assert git('rev-parse', f'b4m/bench/{forge.workbench}', cwd=repo) == latest
+    assert len(service.thread(forge, Round(1, 2))[1].patches) == 2
+
+
+def test_a_bench_holding_its_items_commits_stays_when_the_series_is_rebased(world, tmp_path):
+    """Commits on the bench beyond its base (an applied item) are not the base's: moving
+    the bench onto the base's latest would drop them, so it stays."""
+    import contextlib
+
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    (checkout / 'dep').write_text('dependency\n')
+    git('add', 'dep', cwd=checkout)
+    git('commit', '-q', '-m', 'demo: dependency', cwd=checkout)
+    applied = git('rev-parse', 'HEAD', cwd=checkout)
+    git('update-ref', f'refs/heads/b4m/bench/{forge.workbench}', applied, cwd=repo)
+    latest = advance(project, 'other', 'news\n', 'base: moves on')
+    git('reset', '-q', '--hard', latest, cwd=checkout)
+    (checkout / 'f1').write_text('one\n')
+    git('add', 'f1', cwd=checkout)
+    git('commit', '-q', '-m', 'demo: add f1', cwd=checkout)
+    git('branch', '-f', forge.next_branch, 'HEAD', cwd=checkout)
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    with contextlib.suppress(ForgeError):  # Only where the bench is matters here.
+        service.collect(forge)
+    assert git('rev-parse', f'b4m/bench/{forge.workbench}', cwd=repo) == applied
+
+
 def test_a_series_that_does_not_go_onto_its_fork_says_what_conflicts(world, tmp_path, monkeypatch):
     from b4_maintainer.adapters import prep
     from b4_maintainer.adapters.bases import PluckResult
