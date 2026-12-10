@@ -196,14 +196,19 @@ def reword_commit(repo: pathlib.Path, branch: str, sha: str, message: str, expec
 
 
 def reword_commits(
-    repo: pathlib.Path, branch: str, messages: Mapping[str, str], expected: str
+    repo: pathlib.Path,
+    branch: str,
+    messages: Mapping[str, str],
+    expected: str,
+    checked_out: bool = False,
 ) -> str:
     """reword_commit() for several commits at once (by commit: its new message): one
-    rewrite, from the first of them."""
+    rewrite, from the first of them. *checked_out*: a checkout of the branch is fine
+    (no tree changes, so it stays clean on the new tip), where its owner has finished."""
     if _git(repo, 'rev-parse', f'refs/heads/{branch}').stdout.strip() != expected:
         raise PrepError(f'{branch} moved meanwhile: reload and try again')
     for line in _git(repo, 'worktree', 'list', '--porcelain').stdout.splitlines():
-        if line == f'branch refs/heads/{branch}':
+        if line == f'branch refs/heads/{branch}' and not checked_out:
             raise PrepError(f'{branch} is checked out: switch that checkout away first')
     texts: dict[str, str] = {}
     for sha, message in messages.items():

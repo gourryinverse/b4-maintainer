@@ -415,6 +415,15 @@ SERIES_HEAD = """\
 """
 
 
+def series_marks(text: str) -> list[str]:
+    """The commits a series file's === lines name, in order ('' for the cover letter)."""
+    return [
+        m.group(3) or ''
+        for m in (SERIES_MARK.match(line) for line in text.splitlines())
+        if m is not None
+    ]
+
+
 def check_base(project: pathlib.Path, base: str) -> None:
     """A new forge's base, checked where the project is checked out (blocking)."""
     if (project / '.git').exists():
@@ -1894,7 +1903,10 @@ class ForgeService:
             return ''
         if changed:
             try:
-                reword_commits(self.space_repo(forge), forge.next_branch, changed, expected)
+                # Sessions' trees keep the branch checked out after they end (the app
+                # refuses while one that makes rounds is alive); no tree changes here.
+                repo = self.space_repo(forge)
+                reword_commits(repo, forge.next_branch, changed, expected, checked_out=True)
             except PrepError as exc:
                 raise ForgeError(str(exc)) from exc
         if cover_changed:

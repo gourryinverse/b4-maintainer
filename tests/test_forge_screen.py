@@ -1395,3 +1395,33 @@ async def test_E_keeps_an_edit_that_cannot_be_taken(demo_root, tmp_path, monkeyp
         draft = service.forge_dir(forge) / 'drafts' / 'series.txt'
         assert 'moved since it was shown' in screen.status_text()
         assert str(draft) in screen.status_text() and draft.read_text().endswith('New\n')
+
+
+async def test_E_reopens_an_edit_kept_for_the_same_series(demo_root, tmp_path, monkeypatch):
+    """An edit kept after it could not be taken opens again on E while the series is as
+    it was (the same commits); a fresh file once the series changed."""
+    app, service = make(demo_root, tmp_path)
+    forge = service.create('Demo', 'linux', 'main', '')
+    shown = '=== cover letter ===\nCover\n\n=== 1/1 0123456789ab demo: one ===\ndemo: one\n'
+    kept = shown.replace('demo: one\n', 'demo: one, kept\n')
+    draft = service.forge_dir(forge) / 'drafts' / 'series.txt'
+    draft.parent.mkdir(parents=True)
+    draft.write_text(kept)
+    monkeypatch.setattr(service, 'series_messages', lambda forge: (shown, 'tip'))
+    taken, edits = [], []
+    monkeypatch.setattr(service, 'reword', lambda f, text, tip, me: taken.append(text) or 'Done')
+
+    def edit(path, cwd):
+        edits.append(path.read_text())
+        return True  # Saved as it opened.
+
+    app.edit_in_terminal = edit
+    async with app.run_test(size=(180, 40)) as pilot:
+        await open_forge(pilot)
+        await pilot.press('E')
+        await settle(pilot)
+        assert edits == [kept] and taken == [kept]  # Not the series as it is.
+        draft.write_text(kept.replace('0123456789ab', 'ba9876543210'))
+        await pilot.press('E')
+        await settle(pilot)
+        assert edits[-1] == shown and len(taken) == 1  # Another series: a fresh file.

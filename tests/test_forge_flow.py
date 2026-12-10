@@ -539,6 +539,22 @@ def test_a_reworded_series_is_posted_as_the_next_round_with_a_note(world, tmp_pa
     assert 'reworded by the maintainer: 2/2 demo: add f2, the cover letter' in note.message.body
 
 
+def test_a_series_checked_out_in_an_ended_sessions_tree_is_reworded_leaving_it_clean(
+    world, tmp_path
+):
+    """Sessions commit on forge/<id>/next in their trees, which keep it checked out after
+    they end: a reword changes no tree, so such a checkout stays clean on the new tip."""
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, text, tip = reworded_series(service, forge, project, tmp_path)
+    tree = tmp_path / 'ended'
+    git('worktree', 'add', '-q', str(tree), forge.next_branch, cwd=repo)
+    said = service.reword(forge, text.replace('two\n', 'two, said better.\n'), tip, ME)
+    assert said.endswith('as v1 r2')
+    assert git('rev-parse', 'HEAD', cwd=tree) == git('rev-parse', forge.next_branch, cwd=repo)
+    assert git('status', '--porcelain', cwd=tree) == ''
+
+
 def test_a_cover_letter_alone_reworded_is_still_a_round(world, tmp_path):
     project, service = world
     forge = service.create('Demo', 'linux', 'main', '')

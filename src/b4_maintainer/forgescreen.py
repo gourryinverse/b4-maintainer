@@ -25,7 +25,15 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from .branchscreen import Ask, Menu, Pick
-from .forge import Forge, ForgeError, ForgeService, Round, check_base, note_label
+from .forge import (
+    Forge,
+    ForgeError,
+    ForgeService,
+    Round,
+    check_base,
+    note_label,
+    series_marks,
+)
 from .model import SashikoReview, Series, SeriesState, SeriesThread, WorkItem
 from .reader import (
     QUOTE_LINES,
@@ -1055,7 +1063,9 @@ class ForgeScreen(Screen[None]):
         def shown(found: tuple[str, str]) -> None:
             text, tip = found
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            kept = path.read_text() if path.is_file() else ''
+            if not kept or series_marks(kept) != series_marks(text):
+                path.write_text(text)  # Else an edit kept for this series: again.
 
             def edited() -> None:
                 new = path.read_text()
