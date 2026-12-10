@@ -373,6 +373,25 @@ def base_commit(project: pathlib.Path, base: str) -> str:
     return found
 
 
+def _why(result: Any) -> str:
+    """Why a replay (a PluckResult) failed: the commit that conflicts and where, else
+    git's error."""
+    if result.failed:
+        return f'{result.failed} conflicts' + (f': {result.detail}' if result.detail else '')
+    return result.error or 'git failed'
+
+
+def _project_of(repo: pathlib.Path) -> Optional[pathlib.Path]:
+    """The project a space's repository was cloned from (`--shared`: its objects borrowed
+    from the project's, named in objects/info/alternates), or None."""
+    try:
+        lines = (repo / 'objects' / 'info' / 'alternates').read_text().split()
+    except OSError:
+        return None
+    objects = pathlib.Path(lines[0]) if lines else None
+    return objects.parent if objects is not None and objects.parent.is_dir() else None
+
+
 def check_base(project: pathlib.Path, base: str) -> None:
     """A new forge's base, checked where the project is checked out (blocking)."""
     if (project / '.git').exists():
@@ -947,7 +966,7 @@ class ForgeService:
         tip = _git(repo, 'rev-parse', f'refs/heads/{branch}')
         result = reroll_prep(repo, branch, fork_sha, shas, tip)
         if not result.ok:
-            raise ForgeError(f'cannot take the series: {result.error}')
+            raise ForgeError(f'cannot take the series: {_why(result)}')
         if cover:
             cover_file = self.forge_dir(forge) / 'cover.txt'
             _write(cover_file, cover)
@@ -1723,8 +1742,41 @@ class ForgeService:
             return ''  # The upstream posting as seeded: no work of a session yet.
         cover_path = self.forge_dir(forge) / 'cover.md'
         cover = cover_path.read_text() if cover_path.is_file() else ''
+        self._follow_base(forge, repo, tip)
         rnd = self.post_series(forge, repo, f'b4m/bench/{forge.workbench}', tip, cover)
         return f'the series on {forge.next_branch}, as {rnd.label}'
+
+    def _follow_base(self, forge: Forge, repo: pathlib.Path, tip: str) -> None:
+        """The bench moved to where *tip* (the series) now leaves the forge's base, when a
+        session rebased it onto a newer commit of it: the series is then only its own
+        commits, and sessions' trees start there too. Not with workbench items (the
+        bench is more than the base) nor when the base cannot be read."""
+        workbench = self.benches.get(forge.workbench)
+        entry = workbench.entry(forge.project) if workbench is not None else None
+        project = _project_of(repo)
+        if (entry is not None and entry.items) or project is None:
+            return
+        bench = f'refs/heads/b4m/bench/{forge.workbench}'
+        old = _git(repo, 'rev-parse', '--verify', '--quiet', bench, check=False)
+        try:
+            latest = base_commit(project, forge.base)
+        except ForgeError:
+            return
+        fork = _git(repo, 'merge-base', tip, latest, check=False)
+        if not old or not fork or fork == old:
+            return
+        newer = subprocess.run(
+            ['git', 'merge-base', '--is-ancestor', old, fork], cwd=repo, capture_output=True
+        )
+        if newer.returncode == 0:
+            self._move_bench(repo, bench, old, fork)
+
+    @staticmethod
+    def _move_bench(repo: pathlib.Path, bench: str, old: str, new: str) -> None:
+        from .space import space_key
+
+        _git(repo, 'update-ref', bench, new, old)
+        _git(repo, 'config', f'b4m.space.{space_key(bench.removeprefix("refs/heads/"))}.base', new)
 
     # The running notes: summary, test plan, design.
 
@@ -2141,7 +2193,7 @@ class ForgeService:
         result = reroll_prep(project_repo, branch, info['fork'], shas, tip, cover)
         _git(project_repo, 'update-ref', '-d', ref, check=False)
         if not result.ok:
-            raise ForgeError(f'cannot fold {rnd.label}: {result.error}')
+            raise ForgeError(f'cannot fold {rnd.label}: {_why(result)}')
         return branch
 
     @_serialized
@@ -2152,7 +2204,6 @@ class ForgeService:
         starting there, the forge and its workbench on *base*. A conflict, or the branch
         checked out in a session's tree, changes nothing. What it did."""
         from .adapters.bases import _replay
-        from .space import space_key
 
         new = base_commit(project, base)
         workbench = self.benches.get(forge.workbench)
@@ -2189,18 +2240,18 @@ class ForgeService:
             shas = _git(repo, 'rev-list', '--reverse', f'{old}..{tip}').split()
             result = _replay(repo, new, shas)
             if not result.ok:
-                why = f': {result.detail}' if result.detail else ''
                 raise ForgeError(
-                    f'{forge.next_branch} does not go onto {base} ({new[:12]}): '
-                    f'{result.failed or result.error} conflicts{why}'
+                    f'{forge.next_branch} does not go onto {base} ({new[:12]}): {_why(result)}'
                 )
             moved = result.tip
+        elif tip and not old:
+            raise ForgeError(
+                f'{forge.next_branch} has no base in the space (no {bench}): move it yourself'
+            )
         elif tip:
             moved = new  # Nothing of its own yet: it starts at the new base too.
         if old:
-            _git(repo, 'update-ref', bench, new, old)
-            key = space_key(bench.removeprefix('refs/heads/'))
-            _git(repo, 'config', f'b4m.space.{key}.base', new)
+            self._move_bench(repo, bench, old, new)
         if tip:
             _git(repo, 'update-ref', f'refs/b4m/forge/{forge.id}/before-rebase', tip)
             _git(repo, 'update-ref', next_ref, moved, tip)

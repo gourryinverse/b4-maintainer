@@ -366,7 +366,9 @@ time, however many collections start together.
 Sessions read the forge's folder in the workbench context (`forge/README.md` says
 what is there and where results go; its threads are rewritten as mail lands, Sashiko's
 and the sessions' replies, so running sessions read them as they are), leave the series on `forge/<id>/next` in the
-workbench's repository, and their results in `out/forge/`. Each posted round is kept as
+workbench's repository, and their results in `out/forge/`. A series a session rebased onto a
+newer commit of the forge's base is posted from there, sessions' trees then starting there
+too. Each posted round is kept as
 `refs/forge/<id>/vN/rM`, and as a branch: `forge/<id>/vN-rM` (iterate mode) or one
 `forge/<id>/work` rewritten each round (aggressive). Findings are marked like Sashiko's.
 

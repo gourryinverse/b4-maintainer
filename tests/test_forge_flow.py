@@ -381,6 +381,57 @@ def test_a_series_branch_checked_out_in_a_session_is_not_moved(world, tmp_path):
         service.rebase(forge, 'main', project)
 
 
+def test_a_series_a_session_rebased_onto_its_bases_latest_posts_from_there(world, tmp_path):
+    """A session asked to rebase moves forge/<id>/next onto the base's newer commit: the
+    round is the series alone, from there, and sessions' trees start there too."""
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    for n in range(3):  # The base moves on by more than one commit.
+        latest = advance(project, f'other{n}', 'news\n', f'base: moves on {n}')
+    git('rebase', '-q', '--onto', latest, 'main', cwd=checkout)
+    git('branch', '-f', forge.next_branch, 'HEAD', cwd=checkout)
+    said = service.collect(forge)
+    assert said[-1] == f'the series on {forge.next_branch}, as v1 r2'
+    assert service.round_info(forge, Round(1, 2))['fork'] == latest
+    _series, thread = service.thread(forge, Round(1, 2))
+    assert len(thread.patches) == 2
+    assert git('rev-parse', f'b4m/bench/{forge.workbench}', cwd=repo) == latest
+    wt = tmp_path / 'var' / 'branches' / 'linux' / forge.id
+    branch = service.fold(forge, Round(1, 2), project, wt)
+    assert git('rev-parse', f'{branch}~3', cwd=project) == latest
+
+
+def test_a_series_that_does_not_go_onto_its_fork_says_what_conflicts(world, tmp_path, monkeypatch):
+    from b4_maintainer.adapters import prep
+    from b4_maintainer.adapters.bases import PluckResult
+
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    _repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    conflict = PluckResult(False, failed='demo: add f1', detail='CONFLICT (content): f1')
+    monkeypatch.setattr(prep, 'reroll_prep', lambda *a, **k: conflict)
+    with pytest.raises(ForgeError, match=r'demo: add f1 conflicts: CONFLICT \(content\): f1'):
+        service.collect(forge)
+
+
+def test_a_forge_whose_bench_is_missing_keeps_its_series(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n'])
+    tip = git('rev-parse', forge.next_branch, cwd=repo)
+    git('update-ref', '-d', f'refs/heads/b4m/bench/{forge.workbench}', cwd=repo)
+    with pytest.raises(ForgeError, match='no base'):
+        service.rebase(forge, 'main', project)
+    assert git('rev-parse', forge.next_branch, cwd=repo) == tip
+
+
 @pytest.fixture(scope='module')
 def posted(tmp_path_factory):
     return posted_rounds(tmp_path_factory)
