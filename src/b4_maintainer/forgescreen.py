@@ -25,7 +25,7 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from .branchscreen import Ask, Menu, Pick
-from .forge import Forge, ForgeService, Round, check_base, note_label
+from .forge import Forge, ForgeError, ForgeService, Round, check_base, note_label
 from .model import SashikoReview, Series, SeriesState, SeriesThread, WorkItem
 from .reader import (
     QUOTE_LINES,
@@ -96,6 +96,7 @@ class ForgeScreen(Screen[None]):
         Binding('v', 'view', 'view…'),
         Binding('u', 'upstream', 'upstream…'),
         Binding('e', 'edit_prompt', 'goal'),
+        Binding('E', 'reword', 'reword'),
         Binding('c', 'collect', 'collect'),
         Binding('z', 'toggle_quotes', 'quotes'),
         # The thread folds as on LKML: - a branch, = all; ← and → in the tree.
@@ -105,7 +106,7 @@ class ForgeScreen(Screen[None]):
         Binding('left', 'collapse_node', 'collapse', show=False),
     ]
     _CLOSED = frozenset({'new', 'remove'})
-    _OPEN = frozenset({'sessions', 'reply', 'view', 'upstream', 'edit_prompt', 'collect'})
+    _OPEN = frozenset({'sessions', 'reply', 'view', 'upstream', 'edit_prompt', 'reword', 'collect'})
 
     def __init__(self, service: ForgeService, workspace: Optional[Workspace] = None) -> None:
         super().__init__()
@@ -1035,6 +1036,50 @@ class ForgeScreen(Screen[None]):
             self._work(refresh, lambda _none: self._goal_saved(), 'forge-goal')
 
         self._edit(path, saved)
+
+    def action_reword(self) -> None:
+        """E: the series' cover letter and every commit's message in one file in the
+        editor; saved changed, they are reworded on the series branch and posted as the
+        next round. Not while a session that makes rounds is still alive."""
+        forge = self._open
+        if forge is None:
+            return
+        listed = getattr(self.app, 'bench_builders', None)
+        building = listed(forge.workbench) if listed is not None else []
+        if building:
+            self._status(f'{", ".join(building)} works on the series: E once it has ended')
+            return
+        service = self.service
+        path = service.forge_dir(forge) / 'drafts' / 'series.txt'
+
+        def shown(found: tuple[str, str]) -> None:
+            text, tip = found
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+            def edited() -> None:
+                new = path.read_text()
+                if new == text:
+                    path.unlink(missing_ok=True)
+                    self._status('Nothing changed: no round posted')
+                    return
+
+                def take() -> str:
+                    try:
+                        return service.reword(forge, new, tip, self._me(forge))
+                    except ForgeError as exc:
+                        raise ForgeError(f'{exc} (your edit is kept in {path})') from exc
+
+                def taken(said: str) -> None:
+                    path.unlink(missing_ok=True)
+                    self._reopen('', said or 'Nothing changed: no round posted')
+
+                self._status('Rewording the series…')
+                self._work(take, taken, 'forge-reword')
+
+            self._edit(path, edited)
+
+        self._work(lambda: service.series_messages(forge), shown, 'forge-reword')
 
     def _goal_saved(self) -> None:
         if self._rounds:

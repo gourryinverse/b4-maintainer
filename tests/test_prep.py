@@ -445,3 +445,27 @@ def test_a_prep_commits_message_is_reworded_keeping_its_change(project, tmp_path
     git('worktree', 'add', '-q', str(tmp_path / 'out'), branch, cwd=repo)
     with pytest.raises(PrepError, match='checked out'):
         reword_commit(repo, branch, f'{tip}~1', 'mm: again\n', tip)
+
+
+def test_several_commits_are_reworded_in_one_rewrite(project, tmp_path):
+    """reword_commits: each commit given its message, in one rewrite from the earliest
+    of them however they are given; the commits between keep theirs."""
+    from b4_maintainer.adapters.prep import reword_commits
+
+    repo, _fix = project
+    branch = cut_prep(repo, tmp_path / 'wt', 'rws', 'up/stable', 'mm: rws\n\nCover.\n')
+    git('switch', '-q', '-c', 'tmp', branch, cwd=repo)
+    shas = [commit(repo, f'mm/{n}.c', f'{n}\n', f'mm: {n}') for n in ('a', 'b', 'c')]
+    git('branch', '-f', branch, 'tmp', cwd=repo)
+    git('switch', '-q', 'main', cwd=repo)
+    git('branch', '-q', '-D', 'tmp', cwd=repo)
+    trees = git('log', '--format=%T', f'{shas[0]}~1..{shas[2]}', cwd=repo)
+    given = {shas[2]: 'mm: c, said better\n', shas[0]: 'mm: a, said better\n'}
+    tip = reword_commits(repo, branch, given, shas[2])
+    assert git('log', '--format=%T', f'{tip}~3..{tip}', cwd=repo) == trees
+    assert git('log', '--format=%s', f'{tip}~3..{tip}', cwd=repo).splitlines() == [
+        'mm: c, said better',
+        'mm: b',
+        'mm: a, said better',
+    ]
+    assert git('rev-parse', f'{tip}~3', cwd=repo) == git('rev-parse', f'{shas[0]}~1', cwd=repo)

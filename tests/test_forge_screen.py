@@ -496,6 +496,7 @@ async def test_only_the_forge_keys_show_on_its_tab(demo_root, tmp_path, posted):
             'view',
             'upstream',
             'edit_prompt',
+            'reword',
             'collect',
             'quit',
         }
@@ -1323,3 +1324,74 @@ async def test_u_b_moves_the_forge_onto_a_base_asked_for(demo_root, tmp_path, mo
         assert 'Demo on stable (0123456789ab)' in screen.status_text()
         assert screen._open.base == 'stable'
     assert forge.base == 'main'
+
+
+async def test_E_rewords_the_series_from_one_file_in_the_editor(demo_root, tmp_path, monkeypatch):
+    """E: the series file in the editor; saved changed, it is reworded (in the
+    background) and the forge shows what that posted."""
+    app, service = make(demo_root, tmp_path)
+    forge = service.create('Demo', 'linux', 'main', '')
+    shown = '=== cover letter ===\nCover\n\n=== 1/1 0123456789ab demo: one ===\ndemo: one\n'
+    taken = []
+    monkeypatch.setattr(service, 'series_messages', lambda forge: (shown, 'tip'))
+
+    def reword(forge, text, expected, author):
+        taken.append((text, expected))
+        return 'Reworded 1/1; the series on forge/demo/next, as v1 r2'
+
+    monkeypatch.setattr(service, 'reword', reword)
+    edits = []
+
+    def edit(path, cwd):
+        edits.append(path.read_text())
+        path.write_text(path.read_text().replace('demo: one\n', 'demo: one, better\n'))
+        return True
+
+    app.edit_in_terminal = edit
+    async with app.run_test(size=(180, 40)) as pilot:
+        screen = await open_forge(pilot)
+        await pilot.press('E')
+        await settle(pilot)
+        assert edits == [shown]
+        ((text, expected),) = taken
+        assert 'demo: one, better' in text and expected == 'tip'
+        assert 'Reworded 1/1' in screen.status_text()
+    assert not (service.forge_dir(forge) / 'drafts' / 'series.txt').exists()
+
+
+async def test_E_waits_for_a_session_working_on_the_series(demo_root, tmp_path, monkeypatch):
+    app, service = make(demo_root, tmp_path)
+    service.create('Demo', 'linux', 'main', '')
+    app.bench_builders = lambda workbench: ['rework-1']
+    monkeypatch.setattr(service, 'series_messages', lambda forge: pytest.fail('read'))
+    async with app.run_test(size=(180, 40)) as pilot:
+        screen = await open_forge(pilot)
+        await pilot.press('E')
+        await settle(pilot)
+        assert 'rework-1 works on the series' in screen.status_text()
+
+
+async def test_E_keeps_an_edit_that_cannot_be_taken(demo_root, tmp_path, monkeypatch):
+    from b4_maintainer.forge import ForgeError
+
+    app, service = make(demo_root, tmp_path)
+    forge = service.create('Demo', 'linux', 'main', '')
+    monkeypatch.setattr(service, 'series_messages', lambda forge: ('=== cover letter ===\n', 't'))
+
+    def reword(forge, text, expected, author):
+        raise ForgeError('forge/demo/next moved since it was shown: E again')
+
+    monkeypatch.setattr(service, 'reword', reword)
+
+    def edit(path, cwd):
+        path.write_text('=== cover letter ===\nNew\n')
+        return True
+
+    app.edit_in_terminal = edit
+    async with app.run_test(size=(180, 40)) as pilot:
+        screen = await open_forge(pilot)
+        await pilot.press('E')
+        await settle(pilot)
+        draft = service.forge_dir(forge) / 'drafts' / 'series.txt'
+        assert 'moved since it was shown' in screen.status_text()
+        assert str(draft) in screen.status_text() and draft.read_text().endswith('New\n')

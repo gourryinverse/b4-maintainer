@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from .bases import PluckResult, _replay  # The same replay as plucking.
 
@@ -192,21 +192,39 @@ def reword_commit(repo: pathlib.Path, branch: str, sha: str, message: str, expec
     after it made anew (the same trees, authors, and dates; you as committer), the
     branch moved only if still at *expected*. Not b4's cover-letter commit (b4 prep
     --edit-cover edits that), nor a branch checked out anywhere. The new tip."""
-    message = message.rstrip() + '\n'
-    if not message.strip():
-        raise PrepError('an empty message')
+    return reword_commits(repo, branch, {sha: message}, expected)
+
+
+def reword_commits(
+    repo: pathlib.Path, branch: str, messages: Mapping[str, str], expected: str
+) -> str:
+    """reword_commit() for several commits at once (by commit: its new message): one
+    rewrite, from the first of them."""
     if _git(repo, 'rev-parse', f'refs/heads/{branch}').stdout.strip() != expected:
         raise PrepError(f'{branch} moved meanwhile: reload and try again')
     for line in _git(repo, 'worktree', 'list', '--porcelain').stdout.splitlines():
         if line == f'branch refs/heads/{branch}':
             raise PrepError(f'{branch} is checked out: switch that checkout away first')
-    full = _git(repo, 'rev-parse', '--verify', f'{sha}^{{commit}}').stdout.strip()
-    if TRACKING in _git(repo, 'log', '-1', '--format=%B', full).stdout:
-        raise PrepError("that is b4's cover letter: e edits it")
-    if _git(repo, 'merge-base', '--is-ancestor', full, expected, check=False).returncode:
-        raise PrepError(f'{sha[:12]} is not on {branch}')
-    chain = _git(repo, 'rev-list', '--reverse', '--topo-order', f'{full}^..{expected}')
-    parent = _git(repo, 'rev-parse', f'{full}^').stdout.strip()
+    texts: dict[str, str] = {}
+    for sha, message in messages.items():
+        message = message.rstrip() + '\n'
+        if not message.strip():
+            raise PrepError(f'an empty message for {sha[:12]}')
+        full = _git(repo, 'rev-parse', '--verify', f'{sha}^{{commit}}').stdout.strip()
+        if TRACKING in _git(repo, 'log', '-1', '--format=%B', full).stdout:
+            raise PrepError("that is b4's cover letter: e edits it")
+        if _git(repo, 'merge-base', '--is-ancestor', full, expected, check=False).returncode:
+            raise PrepError(f'{sha[:12]} is not on {branch}')
+        texts[full] = message
+    if not texts:
+        return expected
+
+    def after(sha: str) -> int:
+        return int(_git(repo, 'rev-list', '--count', f'{sha}..{expected}').stdout)
+
+    first = max(texts, key=after)  # The earliest: the rewrite starts there.
+    chain = _git(repo, 'rev-list', '--reverse', '--topo-order', f'{first}^..{expected}')
+    parent = _git(repo, 'rev-parse', f'{first}^').stdout.strip()
     for old in chain.stdout.split():
         fields = _git(
             repo, 'log', '-1', '--format=%an%x00%ae%x00%ad%x00%T%x00%P', '--date=raw', old
@@ -214,7 +232,7 @@ def reword_commit(repo: pathlib.Path, branch: str, sha: str, message: str, expec
         name, email, date, tree, parents = fields.stdout.rstrip('\n').split('\x00')
         if len(parents.split()) != 1:
             raise PrepError(f'{old[:12]} is a merge: not rewritten')
-        text = message if old == full else _git(repo, 'log', '-1', '--format=%B', old).stdout
+        text = texts.get(old) or _git(repo, 'log', '-1', '--format=%B', old).stdout
         env = {
             **os.environ,
             'GIT_AUTHOR_NAME': name,

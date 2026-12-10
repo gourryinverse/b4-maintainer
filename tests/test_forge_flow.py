@@ -489,6 +489,90 @@ def test_a_series_that_does_not_go_onto_its_fork_says_what_conflicts(world, tmp_
         service.collect(forge)
 
 
+def reworded_series(service, forge, project, tmp_path):
+    """A forge with v1 r1 posted (two patches, COVER), and the series file to edit."""
+    repo, checkout = make_space(service, forge, project, tmp_path)
+    commit_series(checkout, forge, ['one\n', 'two\n'])
+    session(service, forge, 's1', 'forge-implement', {'cover.md': COVER})
+    service.collect(forge)
+    text, tip = service.series_messages(forge)
+    return repo, text, tip
+
+
+def test_the_series_file_holds_the_cover_letter_and_each_commits_message(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, text, tip = reworded_series(service, forge, project, tmp_path)
+    assert tip == git('rev-parse', forge.next_branch, cwd=repo)
+    shas = git('rev-list', '--reverse', f'main..{forge.next_branch}', cwd=repo).split()
+    body = text[text.index('=== cover letter ===') :]
+    assert body == (
+        '=== cover letter ===\n'
+        'demo: two files\n\nAdd two files.\n\n'
+        f'=== 1/2 {shas[0][:12]} demo: add f1 ===\n'
+        'demo: add f1\n\none\n\n'
+        f'=== 2/2 {shas[1][:12]} demo: add f2 ===\n'
+        'demo: add f2\n\ntwo\n'
+    )
+
+
+def test_a_reworded_series_is_posted_as_the_next_round_with_a_note(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, text, tip = reworded_series(service, forge, project, tmp_path)
+    trees = git('log', '--format=%T', f'main..{forge.next_branch}', cwd=repo)
+    edited = text.replace('two\n', 'two, said better.\n---\nv2: reworded\n').replace(
+        'Add two files.', 'Add two files, carefully.'
+    )
+    said = service.reword(forge, edited, tip, ME)
+    assert said == (
+        f'Reworded 2/2 and the cover letter; the series on {forge.next_branch}, as v1 r2'
+    )
+    assert git('log', '--format=%T', f'main..{forge.next_branch}', cwd=repo) == trees
+    message = git('log', '-1', '--format=%B', forge.next_branch, cwd=repo)
+    assert message == 'demo: add f2\n\ntwo, said better.\n---\nv2: reworded'
+    _series, thread = service.thread(forge, Round(1, 2))
+    assert 'Add two files, carefully.' in thread.cover.message.body
+    assert 'two, said better.' in thread.patches[1].message.body
+    (note,) = thread.cover.replies
+    assert note.message.author_email == ME[1]
+    assert 'reworded by the maintainer: 2/2 demo: add f2, the cover letter' in note.message.body
+
+
+def test_a_cover_letter_alone_reworded_is_still_a_round(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    _repo, text, tip = reworded_series(service, forge, project, tmp_path)
+    said = service.reword(forge, text.replace('Add two files.', 'Add both files.'), tip, ME)
+    assert said.startswith('Reworded the cover letter;') and said.endswith('as v1 r2')
+    _series, thread = service.thread(forge, Round(1, 2))
+    assert 'Add both files.' in thread.cover.message.body
+
+
+def test_a_series_file_saved_unchanged_changes_nothing(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    _repo, text, tip = reworded_series(service, forge, project, tmp_path)
+    assert service.reword(forge, text, tip, ME) == ''
+    assert service.rounds(forge) == [Round(1, 1)]
+
+
+def test_a_series_file_is_refused_when_the_series_moved_or_its_markers_did(world, tmp_path):
+    project, service = world
+    forge = service.create('Demo', 'linux', 'main', '')
+    repo, text, tip = reworded_series(service, forge, project, tmp_path)
+    edited = text.replace('two\n', 'two, said better.\n')
+    with pytest.raises(ForgeError, match='moved'):
+        service.reword(forge, edited, 'f' * 40, ME)
+    marker = next(line for line in text.splitlines() if line.startswith('=== 2/2'))
+    with pytest.raises(ForgeError, match='2/2'):
+        service.reword(forge, edited.replace(marker + '\n', ''), tip, ME)
+    with pytest.raises(ForgeError, match='empty'):
+        service.reword(forge, text.replace('demo: add f2\n\ntwo\n', '\n'), tip, ME)
+    assert git('rev-parse', forge.next_branch, cwd=repo) == tip
+    assert service.rounds(forge) == [Round(1, 1)]
+
+
 def test_a_forge_whose_bench_is_missing_keeps_its_series(world, tmp_path):
     project, service = world
     forge = service.create('Demo', 'linux', 'main', '')

@@ -406,6 +406,15 @@ def _project_of(repo: pathlib.Path) -> Optional[pathlib.Path]:
     return objects.parent if objects is not None and objects.parent.is_dir() else None
 
 
+# The series file E edits: a marker line before the cover letter and each commit's message.
+SERIES_MARK = re.compile(r'^=== (?:cover letter|(\d+)/(\d+) ([0-9a-f]{7,40})(?: .*)?) ===$')
+SERIES_HEAD = """\
+# The series on {branch}: its cover letter, then each commit's message (a message's
+# notes below its --- line, as b4 sends them). Edit any of them and save: one new
+# round. Keep each === line as it is; these lines above the first are dropped.
+"""
+
+
 def check_base(project: pathlib.Path, base: str) -> None:
     """A new forge's base, checked where the project is checked out (blocking)."""
     if (project / '.git').exists():
@@ -1739,7 +1748,9 @@ class ForgeService:
             _write(self.forge_dir(forge) / 'cover.md', cover.read_text())
         return said
 
-    def _collect_series(self, forge: Forge) -> str:
+    def _collect_series(self, forge: Forge, force: bool = False) -> str:
+        """The series on next posted as the next round when it moved (*force*: even when
+        it did not, its cover letter changed); what was posted, or ''."""
         repo = self.space_repo(forge)
         if not repo.is_dir():
             return ''
@@ -1749,10 +1760,10 @@ class ForgeService:
         if not tip:
             return ''
         newest = self._newest_series(forge)
-        if newest is not None and self.round_info(forge, newest).get('source') == tip:
+        if not force and newest is not None and self.round_info(forge, newest).get('source') == tip:
             return ''
         seeded = self.forge_dir(forge) / 'seeded'
-        if seeded.is_file() and seeded.read_text().split()[2:3] == [tip]:
+        if not force and seeded.is_file() and seeded.read_text().split()[2:3] == [tip]:
             return ''  # The upstream posting as seeded: no work of a session yet.
         cover_path = self.forge_dir(forge) / 'cover.md'
         cover = cover_path.read_text() if cover_path.is_file() else ''
@@ -1792,6 +1803,126 @@ class ForgeService:
 
         _git(repo, 'update-ref', bench, new, old)
         _git(repo, 'config', f'b4m.space.{space_key(bench.removeprefix("refs/heads/"))}.base', new)
+
+    def _series_parts(self, forge: Forge) -> tuple[str, list[tuple[str, str]], str]:
+        """(next's tip, each commit after the bench with its message, the cover letter the
+        next round would have) (blocking)."""
+        from .adapters.prep import cover_text
+
+        repo = self.space_repo(forge)
+        next_ref = f'refs/heads/{forge.next_branch}'
+        bench = f'refs/heads/b4m/bench/{forge.workbench}'
+        tip = old = ''
+        if (repo / 'HEAD').is_file():
+            tip = _git(repo, 'rev-parse', '--verify', '--quiet', next_ref, check=False)
+            if tip:
+                self._follow_base(forge, repo, tip)  # A session's rebase: from there.
+            old = _git(repo, 'rev-parse', '--verify', '--quiet', bench, check=False)
+        shas = _git(repo, 'rev-list', '--reverse', f'{old}..{tip}').split() if tip and old else []
+        if not shas:
+            raise ForgeError(f'nothing on {forge.next_branch} to reword yet')
+        commits = [(sha, _git(repo, 'log', '-1', '--format=%B', sha) + '\n') for sha in shas]
+        cover_path = self.forge_dir(forge) / 'cover.md'
+        if cover_path.is_file():
+            cover = cover_path.read_text()
+        else:  # What the forge's prep branch has: the round before's.
+            prep = f'refs/heads/b4/{f"forge-{forge.id}"[:64]}'  # As post_series names it.
+            has = _git(repo, 'rev-parse', '--verify', '--quiet', prep, check=False)
+            cover = cover_text(repo, prep) + '\n' if has else ''
+        return tip, commits, cover
+
+    @_serialized
+    def series_messages(self, forge: Forge) -> tuple[str, str]:
+        """The series file E edits (the cover letter, then each commit's message, under
+        SERIES_MARK lines) and next's tip it shows, for reword() (blocking)."""
+        tip, commits, cover = self._series_parts(forge)
+        parts = [SERIES_HEAD.format(branch=forge.next_branch), '=== cover letter ===\n']
+        parts.append(cover.rstrip() + '\n\n' if cover.strip() else '\n')
+        total = len(commits)
+        for n, (sha, message) in enumerate(commits, 1):
+            subject = message.splitlines()[0] if message.strip() else ''
+            parts.append(f'=== {f"{n}/{total} {sha[:12]} {subject}".rstrip()} ===\n')
+            parts.append(message.rstrip() + '\n\n')
+        return ''.join(parts).rstrip() + '\n', tip
+
+    @_serialized
+    def reword(self, forge: Forge, text: str, expected: str, author: tuple[str, str]) -> str:
+        """The series file *text* (from series_messages(), next then at *expected*) taken:
+        the commits whose message changed rewritten on next (their trees, authors, and
+        dates kept), the cover letter kept for the next round when it changed, and that
+        posted as the next round with a note from *author* saying what was reworded.
+        Nothing changes when anything does not read, or next moved. What it did, or ''
+        when nothing changed."""
+        from .adapters.prep import PrepError, reword_commits
+
+        tip, commits, cover = self._series_parts(forge)
+        if tip != expected:
+            raise ForgeError(f'{forge.next_branch} moved since it was shown: E again')
+        new_cover: Optional[str] = None
+        sections: list[tuple[re.Match[str], list[str]]] = []
+        for line in text.splitlines():
+            mark = SERIES_MARK.match(line)
+            if mark:
+                sections.append((mark, []))
+            elif sections:
+                sections[-1][1].append(line)
+        total = len(commits)
+        found: list[tuple[str, str]] = []
+        for mark, lines in sections:
+            body = '\n'.join(lines).strip('\n')
+            if mark.group(1) is None:
+                new_cover = body
+            else:
+                found.append((mark.group(3), body))
+        for n, (sha, message) in enumerate(commits, 1):
+            label = f'{n}/{total} {message.splitlines()[0] if message.strip() else ""}'.strip()
+            if n > len(found) or not sha.startswith(found[n - 1][0]):
+                raise ForgeError(f'the === line of {label} is missing or moved: nothing changed')
+            if not found[n - 1][1].strip():
+                raise ForgeError(f'{label} has an empty message: nothing changed')
+        if len(found) != total or new_cover is None:
+            raise ForgeError('the === lines are not those shown: nothing changed')
+        changed = {
+            sha: found[n][1] + '\n'
+            for n, (sha, message) in enumerate(commits)
+            if found[n][1].rstrip() != message.rstrip()
+        }
+        cover_changed = new_cover.strip() != cover.strip()
+        if cover_changed and not new_cover.strip():
+            raise ForgeError('the cover letter is empty: nothing changed')
+        if not changed and not cover_changed:
+            return ''
+        if changed:
+            try:
+                reword_commits(self.space_repo(forge), forge.next_branch, changed, expected)
+            except PrepError as exc:
+                raise ForgeError(str(exc)) from exc
+        if cover_changed:
+            _write(self.forge_dir(forge) / 'cover.md', new_cover.strip() + '\n')
+        posted = self._collect_series(forge, force=True)
+        numbers = [
+            (f'{n}/{total}', found[n - 1][1].splitlines()[0])
+            for n, (sha, _message) in enumerate(commits, 1)
+            if sha in changed
+        ]
+        what = [f'{n} {subject}' for n, subject in numbers]
+        what += ['the cover letter'] if cover_changed else []
+        rnd = self._newest_series(forge)
+        if rnd is not None and posted:
+            _series, thread = self.thread(forge, rnd)
+            if thread.cover is not None:
+                self.post_reply(
+                    forge,
+                    rnd,
+                    thread.cover.message.msgid,
+                    author,
+                    f'This round is reworded by the maintainer: {", ".join(what)}.\n'
+                    'Keep that wording unless a review asks for a change.\n',
+                )
+        names = ', '.join(n for n, _subject in numbers)
+        said = ' and '.join(x for x in (names, 'the cover letter' if cover_changed else '') if x)
+        self.refresh_context(forge)
+        return f'Reworded {said}; {posted}' if posted else f'Reworded {said}'
 
     # The running notes: summary, test plan, design.
 

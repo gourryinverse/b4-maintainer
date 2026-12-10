@@ -3712,6 +3712,19 @@ class MaintainerApp(App[None]):
             if v.record.workbench == workbench and v.record.profile_id == 'forge-companion'
         ]
 
+    def bench_builders(self, workbench: str) -> list[str]:
+        """The workbench's sessions still alive that make rounds (they write the forge's
+        series branch), by name, from the last poll (no reading)."""
+        from .forge import ROUND_MAKERS
+
+        return [
+            v.record.name or v.record.id
+            for v in self._overview.sessions
+            if v.record.workbench == workbench
+            and v.record.profile_id in ROUND_MAKERS
+            and v.state not in GONE_STATES
+        ]
+
     def mail_session(self, sid: str, text: str) -> None:
         """*text* to running session *sid* (blocking: call from a worker)."""
         hub = self._sessions
